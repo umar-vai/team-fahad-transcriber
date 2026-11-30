@@ -3,6 +3,15 @@ import { currentUser } from "./lib/auth";
 import { hasAutoAccess, isAdmin } from "./lib/workspaces";
 
 export const onRequest = defineMiddleware(async (context, next) => {
+  const { site, url } = context;
+  // Start OAuth on HTTPS so the callback URL and Secure cookies use the same origin.
+  if (site?.protocol === "https:" && url.protocol === "http:" && url.hostname === site.hostname) {
+    const secureUrl = new URL(url);
+    secureUrl.protocol = site.protocol;
+    secureUrl.host = site.host;
+    return context.redirect(secureUrl.toString(), 308);
+  }
+
   context.locals.user = null;
   context.locals.isAdmin = false;
   context.locals.autoAccess = false;
