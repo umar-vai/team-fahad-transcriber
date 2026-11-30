@@ -7,8 +7,15 @@ export const PIECE_SECONDS = 300;
 export async function decodeToMono(file: Blob): Promise<Float32Array> {
   const buffer = await file.arrayBuffer();
   const Ctx: typeof OfflineAudioContext = (window as any).OfflineAudioContext || (window as any).webkitOfflineAudioContext;
-  const context = new Ctx(1, 1, SAMPLE_RATE);
-  const audio = await context.decodeAudioData(buffer);
+  let audio: AudioBuffer;
+  try {
+    audio = await new Ctx(1, 1, SAMPLE_RATE).decodeAudioData(buffer);
+  } catch (error) {
+    // decodeAudioData may detach its input, so check the original file.
+    const header = new TextDecoder().decode(await file.slice(4, 8).arrayBuffer());
+    if (header !== "ftyp") throw error;
+    return decodeMp4ToMono(file);
+  }
   if (audio.sampleRate !== SAMPLE_RATE) throw new Error("Browser could not resample this audio.");
   if (audio.numberOfChannels === 1) return audio.getChannelData(0);
   const mono = new Float32Array(audio.length);
@@ -17,6 +24,24 @@ export async function decodeToMono(file: Blob): Promise<Float32Array> {
     for (let i = 0; i < data.length; i++) mono[i] += data[i] / audio.numberOfChannels;
   }
   return mono;
+}
+
+/** Read the MP4 audio track when the browser cannot decode its container or codec. */
+async function decodeMp4ToMono(file: Blob): Promise<Float32Array> {
+  const worker = new Worker(new URL("./mp4-audio-worker.ts", import.meta.url), { type: "module" });
+  try {
+    return await new Promise<Float32Array>((resolve, reject) => {
+      worker.onmessage = ({ data }) => {
+        if (data.samples instanceof Float32Array) resolve(data.samples);
+        else reject(new Error(data.error || "The MP4 audio decoder did not return audio."));
+      };
+      worker.onerror = (event) => reject(new Error(event.message || "The MP4 audio decoder could not start."));
+      worker.onmessageerror = () => reject(new Error("The MP4 audio decoder could not return its audio."));
+      worker.postMessage({ file, sampleRate: SAMPLE_RATE });
+    });
+  } finally {
+    worker.terminate();
+  }
 }
 
 /** Find the quietest 100 ms window between two sample positions. */
