@@ -9,6 +9,7 @@ const INSTAGRAM_PAGES = new Set(["instagram.com", "www.instagram.com"]);
 const INSTAGRAM_ORIGIN = "https://www.instagram.com";
 const FACEBOOK_ORIGIN = "https://www.facebook.com";
 const PAGE_HEADERS = { accept: "text/html,application/xhtml+xml", "accept-language": "en-US,en;q=0.8" };
+const FACEBOOK_HEADERS = { ...PAGE_HEADERS, "user-agent": "TEAMCRIBER/1.0" };
 
 function allowed(url: URL, hostAllowed: (host: string) => boolean): boolean {
   return url.protocol === "https:" && !url.port && !url.username && !url.password && hostAllowed(url.hostname);
@@ -107,7 +108,7 @@ async function facebookMedia(input: URL): Promise<Media> {
   let url = input;
   let html = "";
   if (url.hostname === "fb.watch" || url.pathname.startsWith("/share/")) {
-    const share = await providerFetch(url, (host) => FACEBOOK_PAGES.has(host), { headers: PAGE_HEADERS });
+    const share = await providerFetch(url, (host) => FACEBOOK_PAGES.has(host), { headers: FACEBOOK_HEADERS });
     url = share.url;
     html = await pageText(share.response);
   }
@@ -120,14 +121,22 @@ async function facebookMedia(input: URL): Promise<Media> {
   if (url.searchParams.has("v")) canonical.searchParams.set("v", url.searchParams.get("v")!);
   const embed = new URL("/plugins/video.php", FACEBOOK_ORIGIN);
   embed.searchParams.set("href", canonical.toString());
-  const embedded = await providerFetch(embed, (host) => FACEBOOK_PAGES.has(host), { headers: PAGE_HEADERS });
+  const embedded = await providerFetch(embed, (host) => FACEBOOK_PAGES.has(host), { headers: FACEBOOK_HEADERS });
   const embedHtml = await pageText(embedded.response);
   const urls = facebookUrls(embedHtml);
   if (!html && !urls.some(Boolean)) {
-    const page = await providerFetch(canonical, (host) => FACEBOOK_PAGES.has(host), { headers: PAGE_HEADERS });
+    const page = await providerFetch(canonical, (host) => FACEBOOK_PAGES.has(host), { headers: FACEBOOK_HEADERS });
     html = await pageText(page.response);
   }
   urls.push(...facebookUrls(html));
+  const reelId = path.match(/\/reels?\/(\d+)\/?$/i)?.[1];
+  if (reelId && !urls.some(Boolean)) {
+    const watch = new URL("/watch/", FACEBOOK_ORIGIN);
+    watch.searchParams.set("v", reelId);
+    embed.searchParams.set("href", watch.toString());
+    const fallback = await providerFetch(embed, (host) => FACEBOOK_PAGES.has(host), { headers: FACEBOOK_HEADERS });
+    urls.push(...facebookUrls(await pageText(fallback.response)));
+  }
   return { title: metadata(html, "og:title") || metadata(embedHtml, "og:title") || "Facebook video", urls, cdn: facebookCdn };
 }
 
@@ -246,7 +255,8 @@ export async function publicMedia(input: URL): Promise<Response> {
   for (const raw of new Set(media.urls.filter((url): url is string => Boolean(url)))) {
     const url = URL.canParse(raw) ? new URL(raw) : null;
     if (!url || !allowed(url, media.cdn)) continue;
-    const asset = await providerFetch(url, media.cdn).catch((error: unknown) => {
+    const headers = source === "facebook" ? { "user-agent": FACEBOOK_HEADERS["user-agent"] } : undefined;
+    const asset = await providerFetch(url, media.cdn, { headers }).catch((error: unknown) => {
       if (error instanceof HttpError && error.status === 422) return null;
       throw error;
     });
@@ -256,7 +266,7 @@ export async function publicMedia(input: URL): Promise<Response> {
     const length = Number(response.headers.get("content-length"));
     if (length > MAX_LINK_BYTES) tooLarge = true;
     if (response.ok && response.body && length <= MAX_LINK_BYTES &&
-        (/^(audio|video)\//.test(type) || type === "application/octet-stream")) {
+        (/^(audio|video)\//.test(type) || type === "application/octet-stream" || type === "application/mp4")) {
       const headers = new Headers({
         "content-type": "application/octet-stream",
         "content-disposition": "attachment",

@@ -48,6 +48,27 @@ test("a Facebook Share URL resolves to the Reel's embedded audio", async (t) => 
   assert.equal(calls.at(-1), facebookAsset);
 });
 
+test("Facebook requests identify the app and retry an empty Reel embed as the same Watch video", async (t) => {
+  const id = "1126705056880063";
+  const empty = (_url, options) => {
+    assert.equal(new Headers(options.headers).get("user-agent"), "TEAMCRIBER/1.0");
+    return new Response("<html>No media</html>");
+  };
+  const calls = mockFetch(t, [
+    empty,
+    empty,
+    (url, options) => {
+      assert.equal(new Headers(options.headers).get("user-agent"), "TEAMCRIBER/1.0");
+      assert.equal(url.searchParams.get("href"), `https://www.facebook.com/watch/?v=${id}`);
+      return new Response(`"sd_src":${JSON.stringify(facebookAsset)}`);
+    },
+    () => new Response("media-bytes", { headers: { "content-type": "application/mp4" } }),
+  ]);
+  const response = await publicMedia(new URL(`https://www.facebook.com/reel/${id}`));
+  assert.equal(await response.text(), "media-bytes");
+  assert.equal(calls.at(-1), facebookAsset);
+});
+
 test("Instagram uses the public media result for the requested Reel", async (t) => {
   const shortcode = "CDUMkliABpa";
   const calls = mockFetch(t, [
