@@ -10,20 +10,18 @@ Everything runs on Cloudflare:
 | D1 `team-fahad-transcriber` | Cloudflare D1 | Users, login sessions, transcription history, one summary row per Drive folder |
 | Durable Object `BatchRunner` | inside the web Worker | Runs Google Drive folder batches in the background and keeps their live progress |
 
-There is **no container** any more. It cost too much (Memory billing), so it was removed. Link downloads (Facebook, Frame.io, other sites) and very large uploads no longer work; use the Colab notebook for those.
-
 ## How transcription works
 
-- **Batch:** pick or drop many files and paste many links (one per line). They join a queue and run one after another, each with its own progress, retry and remove buttons. Finished items can be opened one by one or downloaded together as one ZIP.
+- **Batch:** pick or drop many files and paste many links (one per line). Each has progress, retry and remove buttons. Finished items can be opened one by one or downloaded together as one ZIP.
 - **Files:** the browser decodes the audio, splits it into ~5 minute parts at
-  quiet points, and sends up to 4 parts to Gemini at the same time. Only small
+  quiet points, and sends up to 6 parts to Gemini at the same time. Only small
   16 kHz audio is uploaded, not the whole file.
 - **YouTube:** runs on the server in a `LinkJob` Durable Object (`src/batch/linkjob.ts`), one per link.
   Gemini reads the public video directly in 5 minute clips, 6 at a time. The browser only polls
   `/api/jobs/:id`, so the customer can open other pages or close the tab; the transcript is saved
   to History, and the home page picks running links up again when it is reopened.
-- While uploaded files or live voice are being processed (those run in the browser), links to
-  other pages open in a new tab so the work is not cut off.
+- **Other media links:** public Facebook videos and Reels, Instagram video posts and Reels, and single Google Drive files are fetched through the Worker without a media container. Direct audio or video files must allow cross-origin downloads in the browser. The tab processes one media file at a time using the browser's audio decoder, up to 100 MB per linked file.
+- While browser transcription is processing links, files or live voice, navigation opens in a new tab so the work can finish.
 - **Google Drive folder:** paste a public folder link and pick Smart clean or
   Subtitles (timed). The server lists every **MP3, WAV and FLAC** file (subfolders
   too, sorted by name so "2" comes before "10") and works through them one by

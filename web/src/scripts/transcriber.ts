@@ -4,6 +4,7 @@ import { makeDocx, makeZip, download, mergePieces, safeName, speakerTranscript, 
 import { initResults, refreshResult, showResult } from "./results";
 import { inferBanglaLanguage } from "../lib/transcription-quality";
 import { formatShayari, mergeShayari } from "../lib/shayari";
+import { linkSource, MAX_LINK_BYTES } from "../lib/link-source";
 
 const SHAYARI_LANGUAGE = "Urdu / Hindi shayari";
 
@@ -339,15 +340,81 @@ async function transcribeFile(file: File, s: Settings): Promise<Result> {
     const job = await uploadToContainer(file);
     return transcribeJob(job, s, { ...meta, fallbackTitle: meta.title });
   }
+  return transcribeSamples(samples, meta, s);
+}
+
+async function transcribeSamples(samples: Float32Array, meta: { title: string; sourceType: string; sourceRef: string }, s: Settings): Promise<Result> {
   const duration = samples.length / 16000;
   const pieces = splitIntoPieces(samples, PIECE_SECONDS);
-  samples = null;
   setProgress("Transcribing…", 0, `0 of ${pieces.length} parts`);
   const results = await transcribePieces(pieces, s, transcribeWav);
   return finish(results, { ...meta, duration }, s);
 }
 
-// ---------- Links (run on the server, so the page can be left) ----------
+async function transcribePublicLink(raw: string, s: Settings): Promise<Result> {
+  const url = new URL(raw);
+  if (url.username || url.password) throw new FatalError("Paste a public link without credentials.");
+  const source = linkSource(url);
+  setProgress("Downloading linked media…", null);
+  const signal = AbortSignal.timeout(180_000);
+  const response = await (source === "direct" ?
+    fetch(url, { credentials: "omit", referrerPolicy: "no-referrer", signal }) :
+    fetch("/api/media/public", {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ url: raw }), signal,
+    })).catch(() => {
+      throw new FatalError("Could not download this media. Use a public video link or upload the file instead.");
+    });
+  if (!response.ok) {
+    if (source !== "direct") {
+      if (response.status === 401) location.href = "/login?next=/";
+      const payload = await response.json().catch(() => null) as { error?: unknown } | null;
+      if (typeof payload?.error === "string") throw new FatalError(payload.error);
+    }
+    throw new FatalError("The linked file could not be downloaded. Check that it is public or upload it instead.");
+  }
+  const type = response.headers.get("content-type")?.split(";", 1)[0].toLowerCase() || "";
+  if (!response.body || (!/^(audio|video)\//.test(type) && type !== "application/octet-stream")) {
+    await response.body?.cancel();
+    throw new FatalError("This link does not point to a supported audio or video file. Upload the file instead.");
+  }
+  const total = Number(response.headers.get("content-length"));
+  const tooLarge = () => new FatalError("Linked media exceeds 100 MB. Download and upload the file instead.");
+  if (total > MAX_LINK_BYTES) {
+    await response.body.cancel();
+    throw tooLarge();
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array<ArrayBuffer>[] = [];
+  let size = 0;
+  let nextUpdate = 1024 * 1024;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > MAX_LINK_BYTES) throw tooLarge();
+      chunks.push(value);
+      if (size >= nextUpdate) {
+        setProgress("Downloading linked media…", total ? Math.min(1, size / total) : null, `${(size / 1048576).toFixed(1)} MB`);
+        nextUpdate = size + 1024 * 1024;
+      }
+    }
+  } catch (error) {
+    if (error instanceof FatalError) throw error;
+    throw new FatalError("The media download was interrupted. Retry the link or upload the file instead.");
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+  setProgress("Extracting audio in your browser…", null);
+  const samples = await decodeToMono(new Blob(chunks, { type })).catch(() => {
+    throw new FatalError("Could not read an audio track from this video in your browser. Upload an MP3, WAV, or MP4 file instead.");
+  });
+  const title = source === "direct" ? null : response.headers.get("x-media-title");
+  const filename = url.pathname.split("/").pop()?.replace(/\.[a-z0-9]{2,5}$/i, "");
+  return transcribeSamples(samples, { title: title ? decodeURIComponent(title) : filename || url.hostname, sourceType: "link", sourceRef: raw }, s);
+}
+
+// ---------- YouTube jobs (run on the server, so the page can be left) ----------
 
 const JOBS_KEY = "tf:linkjobs";
 
@@ -420,7 +487,7 @@ async function waitForLinkJob(item: QueueItem): Promise<Result> {
   }
 }
 
-/** Links run side by side (each on the server), not one after another like files. */
+/** YouTube jobs run side by side on the server. */
 async function runLinkItem(item: QueueItem): Promise<void> {
   item.state = "running";
   item.error = undefined;
@@ -555,11 +622,11 @@ async function toggleLive(): Promise<void> {
 
 interface QueueItem {
   id: number;
-  kind: "file" | "link";
+  kind: "file" | "link" | "youtube";
   name: string;
   file?: File;
   url?: string;
-  /** Links: the server job doing the work. */
+  /** YouTube links: the server job doing the work. */
   jobId?: string;
   settings: Settings;
   state: "queued" | "running" | "done" | "failed";
@@ -635,7 +702,7 @@ async function runQueue(): Promise<void> {
   renderQueue();
   try {
     let item: QueueItem | undefined;
-    while ((item = queue.find((i) => i.kind === "file" && i.state === "queued"))) {
+    while ((item = queue.find((i) => i.kind !== "youtube" && i.state === "queued"))) {
       const current = item;
       current.state = "running";
       current.label = "Starting…";
@@ -649,13 +716,15 @@ async function runQueue(): Promise<void> {
       };
       renderQueue();
       try {
-        const result = await transcribeFile(current.file!, current.settings);
+        const result = await (current.kind === "file" ?
+          transcribeFile(current.file!, current.settings) : transcribePublicLink(current.url!, current.settings));
         if (!result.transcript.trim()) {
           current.state = "failed";
           current.error = "No speech was found in this media.";
         } else {
           current.state = "done";
           current.result = result;
+          if (current.kind === "link") current.name = result.title;
           if (queue.length === 1) viewResult(result);
         }
       } catch (error) {
@@ -672,13 +741,13 @@ async function runQueue(): Promise<void> {
   }
 }
 
-function enqueue(entries: { kind: "file" | "link"; name: string; file?: File; url?: string }[]): void {
+function enqueue(entries: { kind: QueueItem["kind"]; name: string; file?: File; url?: string }[]): void {
   clearError();
   const s = settings();
   for (const entry of entries) {
     const item: QueueItem = { id: nextId++, ...entry, settings: s, state: "queued", label: "", fraction: null, detail: "" };
     queue.push(item);
-    if (item.kind === "link") void runLinkItem(item);
+    if (item.kind === "youtube") void runLinkItem(item);
   }
   renderQueue();
   void runQueue();
@@ -765,10 +834,12 @@ export function initTranscriber(): void {
     const box = $("link") as HTMLTextAreaElement;
     const urls = Array.from(new Set(box.value.split(/\s+/).map((u) => u.trim()).filter(Boolean)));
     if (!urls.length) return showError("Please paste at least one link first.");
-    const bad = urls.filter((u) => !/^https?:\/\//i.test(u));
+    const bad = urls.filter((u) => !/^https?:\/\//i.test(u) || !URL.canParse(u));
     if (bad.length) return showError(`These do not look like links (they must start with http:// or https://): ${bad.slice(0, 3).join(", ")}`);
     box.value = "";
-    enqueue(urls.map((url) => ({ kind: "link" as const, name: url, url })));
+    enqueue(urls.map((url) => ({
+      kind: linkSource(new URL(url)) === "youtube" ? "youtube" : "link", name: url, url,
+    })));
   });
   $("queue-list").addEventListener("click", (e: Event) => {
     const button = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-act]");
@@ -782,7 +853,7 @@ export function initTranscriber(): void {
     }
     if (button.dataset.act === "retry" && item.state === "failed" && (item.file || item.url)) {
       item.error = undefined;
-      if (item.kind === "link") void runLinkItem(item);
+      if (item.kind === "youtube") void runLinkItem(item);
       else {
         item.state = "queued";
         void runQueue();
@@ -805,7 +876,7 @@ export function initTranscriber(): void {
   const saved = savedJobs();
   if (saved.length) {
     for (const job of saved) {
-      const item: QueueItem = { id: nextId++, kind: "link", name: job.name, url: job.url || job.name, jobId: job.jobId, settings: job.settings, state: "queued", label: "", fraction: null, detail: "" };
+      const item: QueueItem = { id: nextId++, kind: "youtube", name: job.name, url: job.url || job.name, jobId: job.jobId, settings: job.settings, state: "queued", label: "", fraction: null, detail: "" };
       queue.push(item);
       void runLinkItem(item);
     }
@@ -814,7 +885,7 @@ export function initTranscriber(): void {
 }
 
 /**
- * Uploaded files and live voice are processed in this browser tab, so leaving the page
+ * Uploaded files, other media links and live voice are processed in this browser tab, so leaving the page
  * would stop them. While they run, links to other pages of the site open in a new tab instead.
  */
 function keepWorkWhileBrowsing(): void {
