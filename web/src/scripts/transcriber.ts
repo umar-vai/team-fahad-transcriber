@@ -1,4 +1,5 @@
 /** Main page controller: files, links and live voice. */
+import { LiveStt } from "./livestt";
 import { decodeToMono, encodeWav, hasSound, LiveRecorder, PIECE_SECONDS, splitIntoPieces, type Piece } from "./audio";
 import { makeDocx, makeZip, download, mergePieces, safeName, speakerTranscript, toSrt, toVtt, type PieceResult, type Result, type Segment } from "./format";
 import { initResults, refreshResult, showResult } from "./results";
@@ -547,6 +548,8 @@ let recorder: LiveRecorder | null = null;
 let liveResults: PieceResult[] = [];
 let livePending: Promise<void>[] = [];
 let liveTimer = 0;
+let liveStt: LiveStt | null = null;
+let livePartial = "";
 
 function renderLive(): void {
   const box = $("live-text");
@@ -555,7 +558,8 @@ function renderLive(): void {
   const text = ordered.some((r) => r.shayari)
     ? formatShayari(mergeShayari(ordered.map((r) => r.shayari)))
     : ordered.map((r) => r.transcript).filter(Boolean).join(" ");
-  box.textContent = text || "Listening…";
+  const shown = [text, livePartial].filter(Boolean).join(" ");
+  box.textContent = shown || "Listening…";
   box.scrollTop = box.scrollHeight;
 }
 
@@ -568,7 +572,32 @@ async function toggleLive(): Promise<void> {
     let detectedLiveLanguage: string | null = null;
     liveResults = [];
     livePending = [];
+    livePartial = "";
+    liveStt = null;
+    // Streaming through the Python server when it is set up; otherwise Gemini after each pause.
+    button.disabled = true;
+    const sttInfo = s.mode === "shayari" ? null : await LiveStt.available();
+    if (sttInfo) {
+      const stt = new LiveStt({
+        onPartial: (text) => {
+          livePartial = text;
+          renderLive();
+        },
+        onFinal: (text, start, end) => {
+          livePartial = "";
+          liveResults.push({ offset: start, duration: Math.max(0, end - start), transcript: text, segments: [] });
+          renderLive();
+        },
+      });
+      try {
+        await stt.connect(sttInfo);
+        liveStt = stt;
+      } catch {
+        showError("Live speech server is not reachable, using the normal live mode.");
+      }
+    }
     recorder = new LiveRecorder((piece) => {
+      if (liveStt) return;
       const chosen = detectedLiveLanguage ? { ...liveSettings, language: detectedLiveLanguage } : liveSettings;
       const task = withRetry(() => transcribeWav(piece, chosen))
         .then((result) => {
@@ -581,9 +610,13 @@ async function toggleLive(): Promise<void> {
         .catch((error) => showError(error instanceof Error ? error.message : String(error)));
       livePending.push(task);
     });
+    button.disabled = false;
+    if (liveStt) recorder.onFrame = (samples) => liveStt?.send(samples);
     try {
       await recorder.start();
     } catch (error) {
+      liveStt?.stop().catch(() => {});
+      liveStt = null;
       recorder = null;
       showError("Microphone access was blocked. Allow the microphone in your browser and try again.");
       return;
@@ -605,6 +638,11 @@ async function toggleLive(): Promise<void> {
   button.disabled = true;
   await active.stop();
   $("live-state").textContent = "Finishing…";
+  if (liveStt) {
+    await liveStt.stop().catch(() => {});
+    liveStt = null;
+    livePartial = "";
+  }
   ($("live-level") as HTMLDivElement).style.width = "0";
   await Promise.allSettled(livePending);
   button.disabled = false;
