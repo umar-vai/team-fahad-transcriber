@@ -139,6 +139,8 @@ export class LiveRecorder {
   private totalSamples = 0;
   private pieceStart = 0;
   level = 0;
+  /** Called with every block of 16 kHz mono samples, for streaming to a live speech server. */
+  onFrame?: (samples: Float32Array) => void;
 
   constructor(
     private onPiece: (piece: Piece) => void,
@@ -181,6 +183,7 @@ export class LiveRecorder {
   }
 
   private push(samples: Float32Array, peak: number): void {
+    this.onFrame?.(samples);
     this.pending.push(samples);
     this.pendingLength += samples.length;
     this.totalSamples += samples.length;
