@@ -1,15 +1,16 @@
 /** Main page controller: files, links and live voice. */
-import { decodeToMono, encodeWav, hasSound, LiveRecorder, PIECE_SECONDS, splitIntoPieces, type Piece } from "./audio";
+import { decodeMp4ToMono, decodeToMono, encodeWav, isMp4, hasSound, LiveRecorder, PIECE_SECONDS, splitIntoPieces, type Piece } from "./audio";
 import { makeDocx, makeZip, download, mergePieces, safeName, speakerTranscript, toSrt, toVtt, type PieceResult, type Result, type Segment } from "./format";
 import { initResults, refreshResult, showResult } from "./results";
 import { inferBanglaLanguage } from "../lib/transcription-quality";
 import { formatShayari, mergeShayari } from "../lib/shayari";
-import { linkSource, MAX_LINK_BYTES } from "../lib/link-source";
+import { BUFFER_LINK_BYTES, linkSource, MAX_LINK_BYTES } from "../lib/link-source";
 
 const SHAYARI_LANGUAGE = "Urdu / Hindi shayari";
 
 const PARALLEL = 6;
 const BROWSER_DECODE_LIMIT = 300 * 1024 * 1024;
+const MAX_FILE_BYTES = 2 * 1024 * 1024 * 1024;
 const UPLOAD_PIECE = 50 * 1024 * 1024;
 
 const $ = (id: string): any => document.getElementById(id);
@@ -327,18 +328,21 @@ async function uploadToContainer(file: File): Promise<string> {
 
 async function transcribeFile(file: File, s: Settings): Promise<Result> {
   const meta = { title: file.name.replace(/\.[^.]+$/, ""), sourceType: "upload", sourceRef: file.name };
+  if (file.size > MAX_FILE_BYTES) throw new FatalError("Files over 2 GB are not supported. Split the recording or upload audio only.");
   let samples: Float32Array | null = null;
-  if (file.size <= BROWSER_DECODE_LIMIT) {
-    setProgress("Reading audio in your browser…", null, `${(file.size / 1048576).toFixed(1)} MB`);
-    try {
-      samples = await decodeToMono(file);
-    } catch (error) {
-      console.info("Browser could not decode this file; using the media helper.", error);
-    }
+  const big = file.size > BROWSER_DECODE_LIMIT;
+  setProgress("Reading audio in your browser…", null, `${(file.size / 1048576).toFixed(1)} MB`);
+  try {
+    // Large MP4/MOV files are read as a stream, so the whole video never sits in memory.
+    if (await isMp4(file)) samples = await decodeMp4ToMono(file);
+    else if (!big) samples = await decodeToMono(file);
+  } catch (error) {
+    console.info("Browser could not decode this file.", error);
   }
   if (!samples) {
-    const job = await uploadToContainer(file);
-    return transcribeJob(job, s, { ...meta, fallbackTitle: meta.title });
+    throw new FatalError(big ?
+      "This large file could not be read in your browser. Use an MP4 or MOV, or upload an MP3 or WAV audio file." :
+      "Could not read audio from this file. Try an MP3, WAV or MP4 file.");
   }
   return transcribeSamples(samples, meta, s);
 }
@@ -378,10 +382,21 @@ async function transcribePublicLink(raw: string, s: Settings): Promise<Result> {
     throw new FatalError("This link does not point to a supported audio or video file. Upload the file instead.");
   }
   const total = Number(response.headers.get("content-length"));
-  const tooLarge = () => new FatalError("Linked media exceeds 100 MB. Download and upload the file instead.");
+  const tooLarge = () => new FatalError("Linked media exceeds 2 GB. Download it and upload an audio-only file instead.");
   if (total > MAX_LINK_BYTES) {
     await response.body.cancel();
     throw tooLarge();
+  }
+  if (total > BUFFER_LINK_BYTES) {
+    // Decode while downloading so a large video is never held in memory.
+    setProgress("Extracting audio from the linked video…", null);
+    const samples = await decodeMp4ToMono(response.body).catch((error) => {
+      throw new FatalError(error instanceof Error && /4 hours/.test(error.message) ? error.message :
+        "Large linked media must be an MP4 or MOV video. Download it and upload the file instead.");
+    });
+    const filename = url.pathname.split("/").pop()?.replace(/\.[a-z0-9]{2,5}$/i, "");
+    const title = source === "direct" ? null : response.headers.get("x-media-title");
+    return transcribeSamples(samples, { title: title ? decodeURIComponent(title) : filename || url.hostname, sourceType: "link", sourceRef: raw }, s);
   }
   const reader = response.body.getReader();
   const chunks: Uint8Array<ArrayBuffer>[] = [];
@@ -392,7 +407,7 @@ async function transcribePublicLink(raw: string, s: Settings): Promise<Result> {
       const { value, done } = await reader.read();
       if (done) break;
       size += value.byteLength;
-      if (size > MAX_LINK_BYTES) throw tooLarge();
+      if (size > BUFFER_LINK_BYTES) throw new FatalError("This link does not report its size, so it is limited to 100 MB. Download the file and upload it instead.");
       chunks.push(value);
       if (size >= nextUpdate) {
         setProgress("Downloading linked media…", total ? Math.min(1, size / total) : null, `${(size / 1048576).toFixed(1)} MB`);
