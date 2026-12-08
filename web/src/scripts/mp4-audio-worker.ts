@@ -1,15 +1,16 @@
 // Audio decoding runs off the UI thread and only keeps the downsampled output.
 import { decoder, type AudioData } from "@audio/decode-mp4";
 
-self.onmessage = async ({ data }: MessageEvent<{ file: Blob; sampleRate: number }>) => {
+self.onmessage = async ({ data }: MessageEvent<{ file?: Blob; stream?: ReadableStream<Uint8Array>; sampleRate: number }>) => {
   try {
-    const { file, sampleRate } = data;
+    const { file, stream, sampleRate } = data;
     const mp4 = await decoder();
-    const reader = file.stream().getReader();
+    const reader = (stream || file!.stream()).getReader();
     const parts: Float32Array[] = [];
     let length = 0;
     let phase = 0;
     let sum = 0;
+    const maxSamples = sampleRate * 4 * 3600; // 4 hours keeps memory bounded
 
     function collect({ channelData, sampleRate: inputRate }: AudioData) {
       const frames = channelData[0]?.length;
@@ -35,8 +36,9 @@ self.onmessage = async ({ data }: MessageEvent<{ file: Blob; sampleRate: number 
         sum += mono * remaining;
       }
       if (count) {
-        parts.push(output.subarray(0, count));
+        parts.push(output.slice(0, count));
         length += count;
+        if (length > maxSamples) throw new Error("This recording is longer than 4 hours. Split it into shorter files.");
       }
     }
 
