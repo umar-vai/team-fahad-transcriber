@@ -278,7 +278,7 @@ export async function publicMedia(input: URL): Promise<Response> {
     }
     await response.body?.cancel();
   }
-  if (tooLarge) throw new HttpError(413, "Linked media exceeds 100 MB. Download and upload the file instead.");
+  if (tooLarge) throw new HttpError(413, "Linked media exceeds 2 GB. Download it and upload an audio-only file instead.");
   const provider = source === "facebook" ? "Facebook" : source === "instagram" ? "Instagram" : "Google Drive";
   throw new HttpError(422, `${provider} did not provide downloadable media. Check that the video is public, or upload the file instead.`);
 }

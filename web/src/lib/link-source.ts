@@ -1,4 +1,7 @@
-export const MAX_LINK_BYTES = 100 * 1024 * 1024;
+/** Largest media the browser will read. Audio is decoded as a stream, so size does not cost hosting. */
+export const MAX_LINK_BYTES = 2 * 1024 * 1024 * 1024;
+/** Links up to this size are buffered; larger ones are decoded while downloading. */
+export const BUFFER_LINK_BYTES = 100 * 1024 * 1024;
 
 function hostIs(host: string, domain: string): boolean {
   return host === domain || host.endsWith(`.${domain}`);

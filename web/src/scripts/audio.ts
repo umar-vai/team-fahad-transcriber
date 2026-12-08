@@ -4,6 +4,11 @@ export const SAMPLE_RATE = 16000;
 export const PIECE_SECONDS = 300;
 
 /** Decode any audio/video file the browser understands into 16 kHz mono samples. */
+/** True when the file starts like an MP4/MOV container. */
+export async function isMp4(file: Blob): Promise<boolean> {
+  return new TextDecoder().decode(await file.slice(4, 8).arrayBuffer()) === "ftyp";
+}
+
 export async function decodeToMono(file: Blob): Promise<Float32Array> {
   const buffer = await file.arrayBuffer();
   const Ctx: typeof OfflineAudioContext = (window as any).OfflineAudioContext || (window as any).webkitOfflineAudioContext;
@@ -27,7 +32,7 @@ export async function decodeToMono(file: Blob): Promise<Float32Array> {
 }
 
 /** Read the MP4 audio track when the browser cannot decode its container or codec. */
-async function decodeMp4ToMono(file: Blob): Promise<Float32Array> {
+export async function decodeMp4ToMono(file: Blob | ReadableStream<Uint8Array>): Promise<Float32Array> {
   const worker = new Worker(new URL("./mp4-audio-worker.ts", import.meta.url), { type: "module" });
   try {
     return await new Promise<Float32Array>((resolve, reject) => {
@@ -37,7 +42,8 @@ async function decodeMp4ToMono(file: Blob): Promise<Float32Array> {
       };
       worker.onerror = (event) => reject(new Error(event.message || "The MP4 audio decoder could not start."));
       worker.onmessageerror = () => reject(new Error("The MP4 audio decoder could not return its audio."));
-      worker.postMessage({ file, sampleRate: SAMPLE_RATE });
+      if (file instanceof Blob) worker.postMessage({ file, sampleRate: SAMPLE_RATE });
+      else worker.postMessage({ stream: file, sampleRate: SAMPLE_RATE }, [file]);
     });
   } finally {
     worker.terminate();
