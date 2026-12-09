@@ -376,6 +376,144 @@ export async function linkDevice(pin: string, key: string, newName?: unknown): P
   throw new HttpError(400, "Pick a computer from the list.");
 }
 
+// ---------- Join codes (the desktop app's "Join a team") ----------
+
+export const INVITE_HOURS = 24;
+const JOIN_CODE_LENGTH = 10;
+
+/** A join code that is easy to read out and type: 10 characters without look-alikes. */
+function joinCode(): string {
+  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  const data = crypto.getRandomValues(new Uint8Array(JOIN_CODE_LENGTH));
+  return [...data].map((b) => alphabet[b % alphabet.length]).join("");
+}
+
+/** How a join code is shown: ABCDE-FGHJK. */
+export const showJoinCode = (code: string) => (code.length === JOIN_CODE_LENGTH ? `${code.slice(0, 5)}-${code.slice(5)}` : code);
+
+/** The code from what a person pasted: the code itself, or a link that carries it (?code=...). */
+export function joinCodeFrom(raw: unknown): string {
+  const text = String(raw ?? "").trim();
+  const fromLink = text.match(/[?&]code=([A-Za-z0-9-]+)/)?.[1];
+  return normalizeCode(fromLink || text);
+}
+
+/** The team's reusable join code (null when there is none). */
+export async function teamJoinCode(workspaceId: string): Promise<string | null> {
+  const row = await env.DB.prepare("SELECT join_code FROM workspaces WHERE id = ?").bind(workspaceId).first<{ join_code: string | null }>();
+  return row?.join_code || null;
+}
+
+/** A manager makes a new reusable code for the team. The old code stops working at once. */
+export async function makeTeamJoinCode(workspaceId: string, userId: string): Promise<{ code: string }> {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const code = joinCode();
+    try {
+      await env.DB.prepare("UPDATE workspaces SET join_code = ?, join_user_id = ? WHERE id = ?").bind(code, userId, workspaceId).run();
+      return { code };
+    } catch {
+      // Another team has this code (very unlikely): draw again.
+    }
+  }
+  throw new HttpError(500, "Could not make a code. Please try again.");
+}
+
+/** Turns the team's reusable code off. PCs that already joined keep working. */
+export async function removeTeamJoinCode(workspaceId: string): Promise<void> {
+  await env.DB.prepare("UPDATE workspaces SET join_code = NULL, join_user_id = NULL WHERE id = ?").bind(workspaceId).run();
+}
+
+/** A one-time code: one PC can join with it within 24 hours. Shown once, stored only as a hash. */
+export async function makeInviteCode(workspaceId: string, userId: string): Promise<{ code: string; expiresAt: number }> {
+  const now = Date.now();
+  await env.DB.prepare("DELETE FROM bridge_invites WHERE expires_at < ?").bind(now).run();
+  const code = joinCode();
+  const expiresAt = now + INVITE_HOURS * 3600_000;
+  await env.DB.prepare("INSERT INTO bridge_invites (code_hash, workspace_id, user_id, created_at, expires_at) VALUES (?, ?, ?, ?, ?)")
+    .bind(await sha256(code), workspaceId, userId, now, expiresAt)
+    .run();
+  return { code, expiresAt };
+}
+
+/** Wrong codes and PINs share one counter: too many wrong tries lock joining for a few minutes. */
+async function assertNotLocked(): Promise<void> {
+  const lock = await env.DB.prepare("SELECT link_locked_until FROM bridge_settings WHERE id = 1").first<any>();
+  const now = Date.now();
+  if (lock && lock.link_locked_until > now) throw new HttpError(429, `Too many wrong codes. Try again in ${Math.ceil((lock.link_locked_until - now) / 60_000)} minutes.`);
+}
+
+async function countWrongTry(message: string): Promise<never> {
+  const lock = await env.DB.prepare("SELECT link_fail_count FROM bridge_settings WHERE id = 1").first<any>();
+  const fails = Number(lock?.link_fail_count || 0) + 1;
+  const locked = fails >= MAX_PIN_FAILS;
+  await env.DB.prepare("UPDATE bridge_settings SET link_fail_count = ?, link_locked_until = ? WHERE id = 1").bind(locked ? 0 : fails, locked ? Date.now() + PIN_LOCK_MINUTES * 60_000 : 0).run();
+  throw new HttpError(403, locked ? `Too many wrong codes. Try again in ${PIN_LOCK_MINUTES} minutes.` : message);
+}
+
+interface JoinTarget {
+  workspaceId: string;
+  userId: string;
+  /** Set for a one-time code: the hash to claim when the PC really joins. */
+  inviteHash: string | null;
+}
+
+async function findJoinCode(raw: unknown): Promise<JoinTarget> {
+  await assertNotLocked();
+  const code = joinCodeFrom(raw);
+  if (code.length !== JOIN_CODE_LENGTH) throw new HttpError(400, "A join code has 10 letters and numbers, for example ABCDE-FGH23. You can also paste the whole link.");
+  const team = await env.DB.prepare("SELECT id, join_user_id FROM workspaces WHERE join_code = ? AND join_user_id IS NOT NULL").bind(code).first<{ id: string; join_user_id: string }>();
+  if (team) return { workspaceId: team.id, userId: team.join_user_id, inviteHash: null };
+  const hash = await sha256(code);
+  const invite = await env.DB.prepare("SELECT workspace_id, user_id FROM bridge_invites WHERE code_hash = ? AND expires_at >= ?").bind(hash, Date.now()).first<{ workspace_id: string; user_id: string }>();
+  if (invite) return { workspaceId: invite.workspace_id, userId: invite.user_id, inviteHash: hash };
+  return countWrongTry("This join code is wrong, was turned off or has expired. Ask your manager for a new one.");
+}
+
+/** What the app shows before joining: the team's name and whether the code works only once. */
+export async function joinInfo(raw: unknown): Promise<{ team: string; once: boolean }> {
+  const target = await findJoinCode(raw);
+  const workspace = await getWorkspace(target.workspaceId);
+  if (!workspace) throw new HttpError(404, "This team does not exist any more.");
+  if (!workspace.feature_bridge) throw new HttpError(403, "Bridge PCs are switched off for this team. Ask your manager.");
+  return { team: workspace.name, once: Boolean(target.inviteHash) };
+}
+
+/**
+ * A PC joins a team with a join code and the name it chose. When that name is already a computer of the team,
+ * the app must ask first ("replace": true): the PC then takes that computer's place (same name and sheet tab),
+ * which is how a reinstalled PC gets its old place back.
+ */
+export async function joinWithCode(raw: unknown, rawName: unknown, replace = false): Promise<{ token: string; deviceId: string; name: string; team: string; replaced: boolean }> {
+  const target = await findJoinCode(raw);
+  const workspace = await getWorkspace(target.workspaceId);
+  if (!workspace) throw new HttpError(404, "This team does not exist any more.");
+  if (!workspace.feature_bridge) throw new HttpError(403, "Bridge PCs are switched off for this team. Ask your manager.");
+  const name = cleanName(rawName);
+  if (name.length < 2) throw new HttpError(400, "Give this computer a name of at least 2 characters, for example your name.");
+  const existing = await env.DB.prepare("SELECT id, name FROM bridge_devices WHERE kind = 'team' AND workspace_id = ? AND LOWER(name) = LOWER(?) LIMIT 1")
+    .bind(target.workspaceId, name)
+    .first<{ id: string; name: string }>();
+  if (existing && !replace) throw new HttpError(409, `${workspace.name} already has a computer called "${existing.name}". Choose another name, or take its place (the other computer then stops sending files).`);
+  // A one-time code is used up here, before anything is created (deleting first makes it single use even if two PCs race).
+  if (target.inviteHash) {
+    const claimed = await env.DB.prepare("DELETE FROM bridge_invites WHERE code_hash = ? AND expires_at >= ? RETURNING workspace_id").bind(target.inviteHash, Date.now()).first();
+    if (!claimed) throw new HttpError(403, "This one-time code was just used by another computer. Ask your manager for a new one.");
+  }
+  await env.DB.prepare("UPDATE bridge_settings SET link_fail_count = 0 WHERE id = 1 AND link_fail_count > 0").run();
+  const token = randomToken(32);
+  const tokenHash = await sha256(token);
+  const now = Date.now();
+  if (existing) {
+    await env.DB.prepare("UPDATE bridge_devices SET token_hash = ?, last_seen_at = ?, queue_size = 0, current_file = NULL, last_error = NULL WHERE id = ?").bind(tokenHash, now, existing.id).run();
+    return { token, deviceId: existing.id, name: existing.name, team: workspace.name, replaced: true };
+  }
+  const deviceId = crypto.randomUUID();
+  await env.DB.prepare("INSERT INTO bridge_devices (id, user_id, name, token_hash, created_at, last_seen_at, workspace_id) VALUES (?, ?, ?, ?, ?, ?, ?)")
+    .bind(deviceId, target.userId, name, tokenHash, now, now, target.workspaceId)
+    .run();
+  return { token, deviceId, name, team: workspace.name, replaced: false };
+}
+
 // ---------- Device requests ----------
 
 export async function authDevice(request: Request): Promise<BridgeDevice> {

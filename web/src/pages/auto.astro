@@ -127,12 +127,24 @@ const roleLabel: Record<string, string> = { admin: "Admin", manager: "Manager", 
 
         <div class="grid-2 manage-only">
           <section class="card stack">
-            <div class="card-title"><span class="icon-box"><Icon name="plus" /></span><div><h3>Add a computer</h3><p class="muted small-text">Easiest: set a company code below. On the new PC, open the Bridge app, choose <b>Join my company</b>, type the code and a name for the computer.</p></div></div>
-            <div class="input-group">
-              <label>Or get a one-time pairing code<input id="bridge-name" type="text" maxlength="60" placeholder="Computer name, e.g. Rahim" /></label>
-              <button class="btn ghost" id="bridge-add" type="button">Get pairing code</button>
+            <div class="card-title"><span class="icon-box"><Icon name="plus" /></span><div><h3>Add a computer</h3><p class="muted small-text">Make a join code and send it (or its link) to your staff. In the TEAMCRIBER Bridge desktop app they choose <b>Join a team</b>, paste the code or link and type a name for the computer.</p></div></div>
+            <div class="stack tight">
+              <span class="field-label">Team join code <span class="hint">works for many computers until you make a new one</span></span>
+              <div id="join-code-box" class="stack tight"><span class="muted">Loading…</span></div>
             </div>
-            <div id="pairing" class="notice hidden"></div>
+            <div class="stack tight">
+              <span class="field-label">One-time join code <span class="hint">works for one computer, for 24 hours</span></span>
+              <div class="row"><button class="btn ghost" id="invite-make" type="button">Make a one-time code</button></div>
+              <div id="invite-box" class="notice info hidden"></div>
+            </div>
+            <details class="stack tight">
+              <summary class="muted small-text">Other ways (pairing code)</summary>
+              <div class="input-group">
+                <label>One-time pairing code for a named computer<input id="bridge-name" type="text" maxlength="60" placeholder="Computer name, e.g. Rahim" /></label>
+                <button class="btn ghost" id="bridge-add" type="button">Get pairing code</button>
+              </div>
+              <div id="pairing" class="notice hidden"></div>
+            </details>
           </section>
           <section class="card stack">
             <div class="card-title"><span class="icon-box"><Icon name="settings" /></span><div><h3>Computer settings</h3><p class="muted small-text">Used by every computer of this team.</p></div></div>
@@ -144,7 +156,7 @@ const roleLabel: Record<string, string> = { admin: "Admin", manager: "Manager", 
               <label>Company code <span class="hint" id="pin-state"></span><input id="bridge-pin" type="text" maxlength="40" autocomplete="off" placeholder="At least 4 characters" /></label>
               <button class="btn ghost" id="bridge-pin-save" type="button">Save code</button>
             </div>
-            <p class="field-hint">Share this code only with your staff. It lets a computer join this team, or take the place of one of its computers.</p>
+            <p class="field-hint">Used in the app under <b>More options, Replace a computer</b>: it lets a fresh PC take the place of one of this team's computers. Share it only with your staff.</p>
           </section>
         </div>
       </section>

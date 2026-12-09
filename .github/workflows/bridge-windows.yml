@@ -39,27 +39,33 @@ jobs:
   package:
     needs: test
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Stage the program (Node, ffmpeg, source)
+      - name: Install Electron and stage the desktop app
+        shell: pwsh
+        working-directory: bridge
+        run: |
+          npm install --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { throw "npm install failed" }
+          # Electron downloads its program in a postinstall step; run it again if it was skipped.
+          if (-not (Test-Path node_modules/electron/dist/electron.exe)) { node node_modules/electron/install.js }
+          node scripts/stage.mjs
+          if ($LASTEXITCODE -ne 0) { throw "Staging failed" }
+      - name: Add ffmpeg
         shell: pwsh
         run: |
-          $stage = "dist/stage"
-          New-Item -ItemType Directory -Force -Path "$stage/ffmpeg" | Out-Null
-          Copy-Item bridge/package.json $stage
-          Copy-Item bridge/src "$stage/src" -Recurse
-          Copy-Item (Get-Command node).Source "$stage/node.exe"
+          $app = "dist/stage/resources/app"
+          New-Item -ItemType Directory -Force -Path "$app/ffmpeg" | Out-Null
           # ffmpeg (GPL build by BtbN, includes the MP3 encoder). Only ffmpeg.exe is needed.
           Invoke-WebRequest "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip" -OutFile ffmpeg.zip
           Expand-Archive ffmpeg.zip -DestinationPath ffmpeg-unpacked
-          Copy-Item (Get-ChildItem ffmpeg-unpacked -Recurse -Filter ffmpeg.exe | Select-Object -First 1).FullName "$stage/ffmpeg/ffmpeg.exe"
-          Copy-Item (Get-ChildItem ffmpeg-unpacked -Recurse -Filter LICENSE.txt | Select-Object -First 1).FullName "$stage/ffmpeg/LICENSE.txt"
-          & "$stage/ffmpeg/ffmpeg.exe" -version | Select-Object -First 1
-          & "$stage/node.exe" --version
+          Copy-Item (Get-ChildItem ffmpeg-unpacked -Recurse -Filter ffmpeg.exe | Select-Object -First 1).FullName "$app/ffmpeg/ffmpeg.exe"
+          Copy-Item (Get-ChildItem ffmpeg-unpacked -Recurse -Filter LICENSE.txt | Select-Object -First 1).FullName "$app/ffmpeg/LICENSE.txt"
+          & "$app/ffmpeg/ffmpeg.exe" -version | Select-Object -First 1
       - name: Build the mic island (TeamcriberIsland.exe)
         shell: pwsh
         run: |
@@ -68,17 +74,18 @@ jobs:
           $wpf = "$fw\WPF"
           # Full Windows paths: csc reads a "/" inside an argument as the start of an option.
           $root = (Get-Location).Path
-          New-Item -ItemType Directory -Force -Path "$root\dist\stage\island" | Out-Null
-          & "$fw\csc.exe" /nologo /target:winexe /optimize+ /platform:anycpu "/out:$root\dist\stage\island\TeamcriberIsland.exe" "/win32icon:$root\bridge\windows\bridge.ico" `
+          $out = "$root\dist\stage\resources\app\island"
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          & "$fw\csc.exe" /nologo /target:winexe /optimize+ /platform:anycpu "/out:$out\TeamcriberIsland.exe" "/win32icon:$root\bridge\windows\bridge.ico" `
             "/reference:$wpf\PresentationFramework.dll" "/reference:$wpf\PresentationCore.dll" "/reference:$wpf\WindowsBase.dll" "/reference:$fw\System.Xaml.dll" `
             "$root\bridge\island\Island.cs"
           if ($LASTEXITCODE -ne 0) { throw "The mic island did not compile." }
-          Get-Item dist/stage/island/TeamcriberIsland.exe | Select-Object Name, Length
+          Get-Item "$out\TeamcriberIsland.exe" | Select-Object Name, Length
       - name: Start the mic island once (smoke test)
         shell: pwsh
         continue-on-error: true
         run: |
-          $psi = New-Object System.Diagnostics.ProcessStartInfo (Resolve-Path "dist\stage\island\TeamcriberIsland.exe").Path, "--temp `"$env:RUNNER_TEMP`""
+          $psi = New-Object System.Diagnostics.ProcessStartInfo (Resolve-Path "dist\stage\resources\app\island\TeamcriberIsland.exe").Path, "--temp `"$env:RUNNER_TEMP`""
           $psi.UseShellExecute = $false; $psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true
           $p = [System.Diagnostics.Process]::Start($psi)
           $read = $p.StandardOutput.ReadLineAsync()
@@ -90,10 +97,39 @@ jobs:
         shell: pwsh
         run: |
           $env:BRIDGE_DATA_DIR = "$PWD/smoke-data"
-          $env:FFMPEG_PATH = "$PWD/dist/stage/ffmpeg/ffmpeg.exe"
+          $env:FFMPEG_PATH = "$PWD/dist/stage/resources/app/ffmpeg/ffmpeg.exe"
           & $env:FFMPEG_PATH -v error -f lavfi -i "sine=frequency=440:duration=5" -y smoke.wav
-          cd dist/stage
-          & ./node.exe --input-type=module -e "import('./src/audio.js').then(async (a) => { const d = await a.decodeToRaw('../../smoke.wav'); const p = a.planPieces(d.raw, d.samples); const e = await a.encodePiece(d.raw, p[0]); if (e.mimeType !== 'audio/mpeg' || e.data.length < 1000) { throw new Error('mp3 encode failed: ' + e.mimeType); } console.log('ok', p.length, e.mimeType, e.data.length); })"
+          cd dist/stage/resources/app
+          node --input-type=module -e "import('./src/audio.js').then(async (a) => { const d = await a.decodeToRaw('../../../../smoke.wav'); const p = a.planPieces(d.raw, d.samples); const e = await a.encodePiece(d.raw, p[0]); if (e.mimeType !== 'audio/mpeg' || e.data.length < 1000) { throw new Error('mp3 encode failed: ' + e.mimeType); } console.log('ok', p.length, e.mimeType, e.data.length); })"
+      - name: Start the desktop app, check its page and draw the wallpaper (smoke test)
+        shell: pwsh
+        run: |
+          $data = Join-Path $env:RUNNER_TEMP "bridge-smoke"
+          $png = Join-Path $env:RUNNER_TEMP "wallpaper-smoke.png"
+          $env:BRIDGE_DATA_DIR = $data
+          $env:BRIDGE_SMOKE_WALLPAPER = $png
+          $app = Start-Process "dist\stage\TeamFahadBridge.exe" -ArgumentList "--hidden" -PassThru
+          $status = $null
+          for ($i = 0; $i -lt 60 -and -not $status; $i++) {
+            try { $status = Invoke-RestMethod http://127.0.0.1:47821/api/status } catch { Start-Sleep -Seconds 1 }
+          }
+          if (-not $status) { throw "The desktop app did not start." }
+          Write-Host "Version $($status.version), glass on: $($status.glass.enabled)"
+          if ($status.glass.enabled) { throw "Glass must be off by default." }
+          $page = Invoke-WebRequest http://127.0.0.1:47821/ -UseBasicParsing
+          if ($page.Content -notmatch "Join a team" -or $page.Content -notmatch "Sign in with Google") { throw "The connect screen is not there." }
+          for ($i = 0; $i -lt 30 -and -not ((Test-Path $png) -and (Get-Item $png).Length -gt 5000); $i++) { Start-Sleep -Seconds 1 }
+          Get-Content (Join-Path $data "bridge.log") -ErrorAction SilentlyContinue | Select-Object -Last 15
+          if (-not ((Test-Path $png) -and (Get-Item $png).Length -gt 5000)) { throw "The app could not draw the wallpaper." }
+          Add-Type -AssemblyName System.Drawing
+          $img = [System.Drawing.Image]::FromFile($png); Write-Host "Wallpaper picture: $($img.Width)x$($img.Height)"; $img.Dispose()
+          Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue
+          Get-Process -Name TeamFahadBridge -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          Start-Sleep -Seconds 2
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wallpaper-smoke
+          path: ${{ runner.temp }}/wallpaper-smoke.png
       - name: Build TeamFahadBridge-Setup.exe
         shell: pwsh
         run: |
@@ -107,25 +143,25 @@ jobs:
         run: |
           $dir = Join-Path $env:RUNNER_TEMP "TeamFahadBridge"
           $env:BRIDGE_DATA_DIR = ""
-          # Wait for the installer process only. "Start-Process -Wait" would also wait for the bridge it starts, which never ends.
+          $env:BRIDGE_SMOKE_WALLPAPER = ""
+          # Wait for the installer process only. "Start-Process -Wait" would also wait for the app it starts, which never ends.
           $setup = Start-Process dist/TeamFahadBridge-Setup.exe -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=$dir" -PassThru
           if (-not $setup.WaitForExit(300000)) { throw "The installer did not finish within 5 minutes." }
           if ($setup.ExitCode -ne 0) { throw "The installer failed with exit code $($setup.ExitCode)." }
-          foreach ($f in "node.exe", "src\index.js", "src\page.html", "island\TeamcriberIsland.exe", "ffmpeg\ffmpeg.exe", "open-window.vbs", "start-bridge.vbs", "unins000.exe") {
+          foreach ($f in "TeamFahadBridge.exe", "resources\app\package.json", "resources\app\electron\main.js", "resources\app\src\index.js", "resources\app\src\page.html", "resources\app\island\TeamcriberIsland.exe", "resources\app\ffmpeg\ffmpeg.exe", "unins000.exe") {
             if (-not (Test-Path (Join-Path $dir $f))) { throw "Not installed: $f" }
           }
+          if (-not (Test-Path "HKCU:\Software\Classes\teamcriber\shell\open\command")) { throw "The teamcriber:// link is not registered." }
           $status = $null
-          for ($i = 0; $i -lt 30 -and -not $status; $i++) {
+          for ($i = 0; $i -lt 60 -and -not $status; $i++) {
             try { $status = Invoke-RestMethod http://127.0.0.1:47821/api/status } catch { Start-Sleep -Seconds 1 }
           }
-          if (-not $status) { throw "The bridge did not start after installing." }
-          $status | ConvertTo-Json -Compress
-          $page = Invoke-WebRequest http://127.0.0.1:47821/ -UseBasicParsing
-          if ($page.StatusCode -ne 200 -or $page.Content -notmatch "TEAMCRIBER Bridge") { throw "Setup page did not load." }
+          if (-not $status) { throw "The app did not start after installing." }
+          Write-Host "Installed app answers: version $($status.version)"
           $remove = Start-Process (Join-Path $dir "unins000.exe") -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -PassThru
           if (-not $remove.WaitForExit(120000)) { throw "The uninstaller did not finish within 2 minutes." }
           Start-Sleep -Seconds 4
-          if (Test-Path (Join-Path $dir "node.exe")) { throw "Uninstall left node.exe behind." }
+          if (Test-Path (Join-Path $dir "TeamFahadBridge.exe")) { throw "Uninstall left TeamFahadBridge.exe behind." }
           Write-Host "Install and uninstall work."
       - uses: actions/upload-artifact@v4
         with:
@@ -136,7 +172,7 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release create "${{ github.ref_name }}" dist/TeamFahadBridge-Setup.exe --title "Team Fahad Bridge ${{ github.ref_name }}" --notes "Windows installer. Double-click TeamFahadBridge-Setup.exe."
+        run: gh release create "${{ github.ref_name }}" dist/TeamFahadBridge-Setup.exe --title "Team Fahad Bridge ${{ github.ref_name }}" --notes "TEAMCRIBER Bridge desktop app for Windows. Double-click TeamFahadBridge-Setup.exe."
       - name: Publish the latest build as a release (easy download, no login needed)
         if: github.ref == 'refs/heads/main' && github.event_name == 'push'
         shell: pwsh
@@ -150,4 +186,4 @@ jobs:
           @{ version = $version; size = $exe.Length; sha256 = $sha } | ConvertTo-Json -Compress | Set-Content -Encoding ascii dist/latest.json
           Get-Content dist/latest.json
           gh release delete bridge-latest --cleanup-tag --yes 2>$null
-          gh release create bridge-latest dist/TeamFahadBridge-Setup.exe dist/latest.json --target "${{ github.sha }}" --title "Team Fahad Bridge (latest)" --notes "Newest Windows installer. Download TeamFahadBridge-Setup.exe and double-click it."
+          gh release create bridge-latest dist/TeamFahadBridge-Setup.exe dist/latest.json --target "${{ github.sha }}" --title "TEAMCRIBER Bridge (latest)" --notes "Newest TEAMCRIBER Bridge desktop app for Windows. Download TeamFahadBridge-Setup.exe and double-click it."

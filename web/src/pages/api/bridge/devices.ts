@@ -1,7 +1,7 @@
 import type { APIRoute } from "astro";
 import { env } from "cloudflare:workers";
 import { handler, HttpError, json } from "../../../lib/http";
-import { bridgeSettings, createPairingCode, linkPinIsSet, saveBridgeSettings, setLinkPin } from "../../../lib/bridge";
+import { bridgeSettings, createPairingCode, INVITE_HOURS, linkPinIsSet, makeInviteCode, makeTeamJoinCode, removeTeamJoinCode, saveBridgeSettings, setLinkPin, showJoinCode, teamJoinCode } from "../../../lib/bridge";
 import { dayOf } from "../../../lib/autodrive";
 import { requireWorkspace } from "../../../lib/workspaces";
 
@@ -58,15 +58,38 @@ export const GET: APIRoute = handler(async (context) => {
     canManage: access.canManage,
     settings: await bridgeSettings(workspaceId),
     pinSet: await linkPinIsSet(workspaceId),
+    // The reusable join code is only shown to managers: it lets a PC join the team.
+    joinCode: access.canManage ? joinView(context.url.origin, await teamJoinCode(workspaceId)) : null,
     devices: devices.results.map((d) => ({ ...d, sheet_url: d.sheet_json ? JSON.parse(d.sheet_json).url : null, sheet_json: undefined })),
   });
 });
 
-/** Make a pairing code for a new PC of the team. */
+/** A join code as the Auto page shows it: the code, how to type it and the link that opens the app. */
+function joinView(origin: string, code: string | null) {
+  return code ? { code, shown: showJoinCode(code), link: `${origin}/bridge/join?code=${code}` } : null;
+}
+
+/**
+ * Ways to add a PC to the team:
+ *   action "join-code"      make a new reusable join code (the old one stops working)
+ *   action "join-code-off"  turn the reusable join code off
+ *   action "invite"         a one-time join code (one PC, 24 hours)
+ *   otherwise               a one-time pairing code for a PC with a given name (15 minutes)
+ */
 export const POST: APIRoute = handler(async (context) => {
   const access = await requireWorkspace(context, { manage: true });
   requireBridge(access);
   const body: any = await context.request.json().catch(() => ({}));
+  const origin = context.url.origin;
+  if (body.action === "join-code") return json({ joinCode: joinView(origin, (await makeTeamJoinCode(access.workspace.id, access.user.id)).code) });
+  if (body.action === "join-code-off") {
+    await removeTeamJoinCode(access.workspace.id);
+    return json({ joinCode: null });
+  }
+  if (body.action === "invite") {
+    const { code, expiresAt } = await makeInviteCode(access.workspace.id, access.user.id);
+    return json({ invite: { ...joinView(origin, code), expiresAt, hours: INVITE_HOURS } });
+  }
   return json(await createPairingCode(access.user.id, access.workspace.id, String(body.name || "")));
 });
 

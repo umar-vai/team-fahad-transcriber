@@ -7,7 +7,7 @@ import { spawnSync } from "node:child_process";
 import { Store } from "../src/store.js";
 import { Recorder, mixRecording, recordingName } from "../src/recorder.js";
 import { isRecording } from "../src/processor.js";
-import { THEMES, Wallpaper, lastSlot, nextSlot, wallpaperHtml } from "../src/wallpaper.js";
+import { THEMES, Wallpaper, glassOn, lastSlot, nextSlot, wallpaperHtml } from "../src/wallpaper.js";
 
 process.env.BRIDGE_QUIET = "1";
 const hasFfmpeg = spawnSync("ffmpeg", ["-version"]).status === 0;
@@ -112,4 +112,25 @@ test("mic and computer sound are mixed into one MP3", { skip: !hasFfmpeg && "ffm
   await mixRecording([mic, null], path.join(dir, "mic-only.mp3"));
   assert.ok(fs.statSync(path.join(dir, "mic-only.mp3")).size > 4000);
   await assert.rejects(() => mixRecording([], path.join(dir, "none.mp3")), /Nothing was recorded/);
+});
+
+test("wallpaper glass cards follow the glass switches, and drawing needs no outside browser", async () => {
+  assert.doesNotMatch(wallpaperHtml(null, {}), /class="aurora glass"/);
+  assert.match(wallpaperHtml(null, { glass: true }), /class="aurora glass"/);
+  assert.equal(glassOn(undefined, "wallpaper"), false);
+  assert.equal(glassOn({ enabled: true, places: {} }, "wallpaper"), true);
+  assert.equal(glassOn({ enabled: true, places: { wallpaper: false } }, "wallpaper"), false);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wp-"));
+  const store = new Store(dir);
+  store.saveConfig({ glass: { enabled: true, places: { wallpaper: true } } });
+  const stats = { data: null, refresh: async () => {} };
+  assert.match(new Wallpaper(store, stats, { port: 1 }).html(), /class="aurora glass"/);
+  // Without the desktop app's drawing there is a clear message instead of looking for a browser.
+  const plain = new Wallpaper(store, stats, { port: 1, platform: "win32" });
+  await assert.rejects(() => plain.apply(), /drawn by the desktop app/);
+  // With it, the page is drawn at the screen's size.
+  const calls = [];
+  const drawn = new Wallpaper(store, stats, { port: 9, platform: "win32", screenSize: () => ({ width: 2560, height: 1440 }), render: async (o) => calls.push(o) });
+  await assert.rejects(() => drawn.apply(), /could not be drawn/);
+  assert.deepEqual([calls[0].url, calls[0].width, calls[0].height], ["http://127.0.0.1:9/wallpaper", 2560, 1440]);
 });

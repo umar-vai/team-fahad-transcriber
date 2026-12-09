@@ -1,16 +1,19 @@
-; Inno Setup script: builds one TeamFahadBridge-Setup.exe that installs for the current user (no administrator needed).
-; Build: ISCC.exe /DAppVersion=1.0.0 /DStage=<folder with node.exe, ffmpeg, src> TeamFahadBridge.iss
+; Inno Setup script: builds one TeamFahadBridge-Setup.exe that installs the desktop app for the current user
+; (no administrator needed).
+; Build: ISCC.exe /DAppVersion=2.0.0 /DStage=<dist\stage from scripts/stage.mjs> TeamFahadBridge.iss
 #ifndef AppVersion
-  #define AppVersion "1.0.0"
+  #define AppVersion "2.0.0"
 #endif
 #ifndef Stage
   #define Stage "..\..\dist\stage"
 #endif
 
 [Setup]
+; Same AppId as the versions before 2.0, so the desktop app installs over them and keeps their settings.
 AppId={{6E1F2B3C-5A47-4D2E-9B7A-3F4C8D1E6A52}
-AppName=Team Fahad Bridge
+AppName=TEAMCRIBER Bridge
 AppVersion={#AppVersion}
+AppVerName=TEAMCRIBER Bridge {#AppVersion}
 AppPublisher=Team Fahad
 DefaultDirName={localappdata}\Programs\TeamFahadBridge
 DisableProgramGroupPage=yes
@@ -20,6 +23,7 @@ OutputDir=..\..\dist
 OutputBaseFilename=TeamFahadBridge-Setup
 SetupIconFile=bridge.ico
 UninstallDisplayIcon={app}\bridge.ico
+UninstallDisplayName=TEAMCRIBER Bridge
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
@@ -27,29 +31,46 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 CloseApplications=no
 
+[InstallDelete]
+; Files of the versions before 2.0 (Node + a browser window). The desktop app replaces them.
+Type: files; Name: "{app}\node.exe"
+Type: filesandordirs; Name: "{app}\src"
+Type: filesandordirs; Name: "{app}\ffmpeg"
+Type: filesandordirs; Name: "{app}\island"
+Type: files; Name: "{app}\open-window.vbs"
+Type: files; Name: "{app}\start-bridge.vbs"
+Type: files; Name: "{app}\package.json"
+; A clean program folder on every update (settings live in %APPDATA%\TeamFahadBridge and are kept).
+Type: filesandordirs; Name: "{app}\resources"
+Type: filesandordirs; Name: "{app}\locales"
+; Shortcuts of the versions before 2.0 (they had another name).
+Type: files; Name: "{autoprograms}\Team Fahad Bridge.lnk"
+Type: files; Name: "{autodesktop}\Team Fahad Bridge.lnk"
+Type: files; Name: "{userstartup}\Team Fahad Bridge.lnk"
+
 [Files]
-Source: "{#Stage}\node.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#Stage}\package.json"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#Stage}\src\*"; DestDir: "{app}\src"; Flags: ignoreversion recursesubdirs
-Source: "{#Stage}\ffmpeg\*"; DestDir: "{app}\ffmpeg"; Flags: ignoreversion recursesubdirs
-Source: "{#Stage}\island\*"; DestDir: "{app}\island"; Flags: ignoreversion recursesubdirs
-Source: "start-bridge.vbs"; DestDir: "{app}"; Flags: ignoreversion
-Source: "open-window.vbs"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Stage}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "stop-bridge.ps1"; DestDir: "{app}"; Flags: ignoreversion
-Source: "bridge.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "stop-bridge.ps1"; Flags: dontcopy
 
 [Icons]
-Name: "{autoprograms}\Team Fahad Bridge"; Filename: "{sys}\wscript.exe"; Parameters: """{app}\open-window.vbs"""; IconFilename: "{app}\bridge.ico"
-Name: "{autodesktop}\Team Fahad Bridge"; Filename: "{sys}\wscript.exe"; Parameters: """{app}\open-window.vbs"""; IconFilename: "{app}\bridge.ico"
-; Starts by itself (hidden) every time this user signs in.
-Name: "{userstartup}\Team Fahad Bridge"; Filename: "{sys}\wscript.exe"; Parameters: """{app}\start-bridge.vbs"""; IconFilename: "{app}\bridge.ico"
+Name: "{autoprograms}\TEAMCRIBER Bridge"; Filename: "{app}\TeamFahadBridge.exe"; IconFilename: "{app}\bridge.ico"; AppUserModelID: "com.teamfahad.bridge"
+Name: "{autodesktop}\TEAMCRIBER Bridge"; Filename: "{app}\TeamFahadBridge.exe"; IconFilename: "{app}\bridge.ico"
+; Starts by itself (tray icon only) every time this user signs in.
+Name: "{userstartup}\TEAMCRIBER Bridge"; Filename: "{app}\TeamFahadBridge.exe"; Parameters: "--hidden"; IconFilename: "{app}\bridge.ico"
+
+[Registry]
+; teamcriber://join?code=... links (the join link from the website) open the app with the code filled in.
+Root: HKCU; Subkey: "Software\Classes\teamcriber"; ValueType: string; ValueName: ""; ValueData: "URL:TEAMCRIBER Bridge"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\teamcriber"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
+Root: HKCU; Subkey: "Software\Classes\teamcriber\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\bridge.ico"""
+Root: HKCU; Subkey: "Software\Classes\teamcriber\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\TeamFahadBridge.exe"" ""%1"""
 
 [Run]
-; Start the bridge right away, also for silent installs.
-Filename: "{sys}\wscript.exe"; Parameters: """{app}\start-bridge.vbs"""; Flags: nowait runhidden
-; At the end of the normal installer: open the app window to pair the PC.
-Filename: "{sys}\wscript.exe"; Parameters: """{app}\open-window.vbs"""; Description: "Open Team Fahad Bridge and pair this PC"; Flags: nowait postinstall skipifsilent
+; Silent installs and updates: start in the tray (the window opens by itself if the PC is not connected yet).
+Filename: "{app}\TeamFahadBridge.exe"; Parameters: "--hidden"; Flags: nowait runasoriginaluser; Check: WizardSilent
+; At the end of the normal installer: open the app to connect this computer.
+Filename: "{app}\TeamFahadBridge.exe"; Description: "Open TEAMCRIBER Bridge"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
 [Code]
 procedure StopBridge(ScriptPath: String);
