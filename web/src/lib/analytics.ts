@@ -113,6 +113,7 @@ export interface RankedDevice {
   version: string | null;
   queue_size: number;
   current_file: string | null;
+  last_error: string | null;
   totals: Totals;
   /** 0 to 100: half quality (fluency and proficiency), half workload (files and minutes, against the busiest PC). */
   rankScore: number;
@@ -144,7 +145,7 @@ export function rankDevices<T extends { totals: Totals }>(rows: T[]): (T & { ran
 export async function teamStats(workspaceId: string, range: Range, now = Date.now()) {
   const devices = (
     await env.DB.prepare(
-      `SELECT id, name, last_seen_at, version, queue_size, current_file FROM bridge_devices WHERE kind = 'team' AND workspace_id = ? ORDER BY name COLLATE NOCASE`,
+      `SELECT id, name, last_seen_at, version, queue_size, current_file, last_error FROM bridge_devices WHERE kind = 'team' AND workspace_id = ? ORDER BY name COLLATE NOCASE`,
     ).bind(workspaceId).all<any>()
   ).results;
   const agg = (
@@ -164,6 +165,7 @@ export async function teamStats(workspaceId: string, range: Range, now = Date.no
       version: d.version,
       queue_size: Number(d.queue_size || 0),
       current_file: d.current_file,
+      last_error: d.last_error,
       totals: byDevice.get(d.id) || totalsOf(null),
     })),
   );

@@ -121,7 +121,66 @@ function select(id: string) {
   renderDetail();
 }
 
+// ---------- Usage by business ----------
+
+let usagePeriod: { days: number } | { from: string; to: string } = { days: 30 };
+const bdToday = () => new Date(Date.now() + 6 * 3600_000).toISOString().slice(0, 10);
+const daysAgo = (n: number) => new Date(Date.now() + 6 * 3600_000 - n * 86_400_000).toISOString().slice(0, 10);
+const score = (v: number | null) => (v === null || v === undefined ? `<span class="muted">-</span>` : `<b>${v}</b>`);
+
+async function loadUsage() {
+  const q = "from" in usagePeriod ? `from=${usagePeriod.from}&to=${usagePeriod.to}` : `from=${daysAgo(usagePeriod.days - 1)}&to=${bdToday()}`;
+  try {
+    const u = await call(`/api/admin/usage?${q}`);
+    const t = u.totals;
+    $("usage-stats").innerHTML = [
+      ["Transcriptions", num(t.transcripts), `${num(t.minutes)} minutes`],
+      ["From Bridge computers", num(t.bridge.done), `${num(t.bridge.audio)} audio · ${num(t.bridge.video)} video`],
+      ["Computers online", `${num(t.online)} / ${num(t.pcs)}`, "right now"],
+      ["Average speaking score", t.bridge.overall ?? "-", t.bridge.scored ? `${num(t.bridge.scored)} calls scored` : "no calls scored yet"],
+    ].map(([label, value, sub]) => `<div class="stat"><span>${label}</span><strong>${value}</strong><small class="muted">${sub}</small></div>`).join("");
+    $("usage-table").innerHTML = `<table class="table"><thead><tr><th>Business</th><th class="r">Computers</th><th class="r">Transcriptions</th><th class="r">Minutes</th>
+        <th class="r">Bridge files</th><th class="r">Failed</th><th class="r">From Drive</th><th class="r">Fluency</th><th class="r">Proficiency</th><th class="r">Score</th><th></th></tr></thead><tbody>
+      ${u.teams.map((r: any) => `<tr>
+        <td><strong>${esc(r.name)}</strong> <span class="badge ${r.kind === "customer" ? "info" : "accent"}">${r.kind === "customer" ? "Customer" : "Team"}</span></td>
+        <td class="r num">${num(r.online)} / ${num(r.pcs)}</td><td class="r num"><b>${num(r.transcripts)}</b></td><td class="r num">${num(r.minutes)}</td>
+        <td class="r num">${num(r.bridge.done)}</td><td class="r num ${r.bridge.failed ? "bad-text" : ""}">${num(r.bridge.failed)}</td><td class="r num">${num(r.fromDrive)}</td>
+        <td class="r num">${score(r.bridge.fluency)}</td><td class="r num">${score(r.bridge.proficiency)}</td><td class="r num">${score(r.bridge.overall)}</td>
+        <td class="r"><a class="btn ghost small" href="/auto?team=${encodeURIComponent(r.id)}&tab=bridge">Dashboard</a></td></tr>`).join("")}
+      </tbody></table>`;
+  } catch (error) {
+    $("usage-table").innerHTML = `<p class="notice error">${esc((error as Error).message)}</p>`;
+  }
+}
+
+function initUsage() {
+  const range = $("usage-range");
+  range.addEventListener("click", (e) => {
+    const b = (e.target as HTMLElement).closest<HTMLButtonElement>("button[data-days]");
+    if (!b) return;
+    range.querySelectorAll("button[data-days]").forEach((x) => x.setAttribute("aria-selected", String(x === b)));
+    const custom = b.dataset.days === "custom";
+    $("usage-dates").classList.toggle("hidden", !custom);
+    if (custom) {
+      const from = $<HTMLInputElement>("usage-from"), to = $<HTMLInputElement>("usage-to");
+      if (!to.value) to.value = bdToday();
+      if (!from.value) from.value = daysAgo(29);
+      return;
+    }
+    usagePeriod = { days: Number(b.dataset.days) };
+    loadUsage();
+  });
+  $("usage-apply").addEventListener("click", () => {
+    const from = $<HTMLInputElement>("usage-from").value, to = $<HTMLInputElement>("usage-to").value;
+    if (!from || !to) return toast("Choose both dates.", "error");
+    usagePeriod = { from, to };
+    loadUsage();
+  });
+  loadUsage();
+}
+
 export function initAdmin(): void {
+  initUsage();
   $("team-list").addEventListener("click", (e) => {
     const row = (e.target as HTMLElement).closest<HTMLElement>("[data-team]");
     if (row) select(row.dataset.team || "");

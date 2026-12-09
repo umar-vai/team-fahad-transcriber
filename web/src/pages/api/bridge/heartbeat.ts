@@ -10,5 +10,5 @@ export const POST: APIRoute = handler(async (context) => {
   const device = await authDevice(context.request);
   const body: any = await context.request.json().catch(() => ({}));
   await recordHeartbeat(device, { version: body.version, folder: body.folder, queue: body.queue, current: body.current, error: body.error });
-  return json({ ok: true, name: device.name, ...(await deviceView(device)), known: await knownFingerprints(device, body.check), knownName: await knownName(device, body.checkName), serverTime: Date.now() });
+  return json({ ok: true, ...(await deviceView(device)), known: await knownFingerprints(device, body.check), knownName: await knownName(device, body.checkName), serverTime: Date.now() });
 });

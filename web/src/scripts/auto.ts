@@ -1,5 +1,6 @@
 /** Automation page: one team's Bridge PCs, Google Drive automation and transcripts. */
 import { icon } from "../lib/icons";
+import { barChart, dayLabel, initTooltips, meter, scoreCell } from "./charts";
 
 interface Boot {
   team: { id: string; name: string; kind: string; canManage: boolean; role: string; isDefault: boolean };
@@ -67,86 +68,146 @@ function showTab(name: string) {
 // ---------- Bridge PCs ----------
 
 let openPc = "";
+/** The chosen period: a number of days up to today, or a custom from/to. */
+let period: { days: number } | { from: string; to: string } = { days: 7 };
+let lastTeam: any = null;
+
+const ONLINE_MS = 150_000;
+/** Connection trouble is shown as "Offline", never as a red error message. */
+const CONNECTION_RE = /no connection|could not reach|enotfound|econn|etimedout|eai_again|fetch failed|network|timed? ?out|offline|und_err/i;
+const isOnline = (d: any) => Boolean(d.last_seen_at && Date.now() - d.last_seen_at < ONLINE_MS);
+const versionParts = (v: string) => String(v || "0").split(".").map((n) => parseInt(n, 10) || 0);
+const olderThan = (a: string, b: string) => {
+  const [x, y] = [versionParts(a), versionParts(b)];
+  for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0);
+  return false;
+};
+const minutes = (m: number) => (m >= 120 ? `${(m / 60).toFixed(m >= 600 ? 0 : 1)} h` : `${num(m)} min`);
 
 function pcState(d: any): { online: boolean; html: string } {
-  const online = Boolean(d.last_seen_at && Date.now() - d.last_seen_at < 150_000);
-  const html = !online ? `<span class="pill bad">Offline</span>`
+  const online = isOnline(d);
+  const html = !online ? `<span class="pill bad" title="Last seen ${esc(ago(d.last_seen_at))}">Offline</span>`
     : d.current_file ? `<span class="pill work">Transcribing</span>`
     : d.queue_size ? `<span class="pill warn">${num(d.queue_size)} waiting</span>`
     : `<span class="pill good">Online</span>`;
   return { online, html };
 }
 
-function renderBridge(data: any) {
+/** A real problem worth showing (not a connection problem, and only while the PC is online). */
+const problemOf = (d: any) => (isOnline(d) && d.last_error && !CONNECTION_RE.test(d.last_error) ? String(d.last_error) : "");
+
+function rangeQuery(): string {
+  if ("from" in period) return `from=${period.from}&to=${period.to}`;
+  const to = new Date(Date.now() + 6 * 3600_000);
+  const from = new Date(to.getTime() - (period.days - 1) * 86_400_000);
+  return `from=${from.toISOString().slice(0, 10)}&to=${to.toISOString().slice(0, 10)}`;
+}
+
+function rangeText(r: { from: string; to: string; days: number }) {
+  return r.days === 1 ? dayLabel(r.from) : `${dayLabel(r.from)} to ${dayLabel(r.to)} (${r.days} days)`;
+}
+
+const rankBadge = (rank: number | null, size: number) =>
+  rank ? `<span class="rank-badge${rank <= 3 ? ` top top-${rank}` : ""}" title="Rank ${rank} of ${size}">${rank <= 3 ? icon("trophy") : ""}#${rank}</span>` : "";
+
+function statTiles(t: any, extra = "") {
+  return [
+    extra,
+    `<div class="stat"><span>Files sent</span><strong>${num(t.sent)}</strong><small class="muted">${num(t.audio)} audio · ${num(t.video)} video</small></div>`,
+    `<div class="stat good"><span>Transcribed</span><strong>${num(t.done)}</strong><small class="muted">${num(t.words)} words</small></div>`,
+    `<div class="stat"><span>Audio length</span><strong>${minutes(t.minutes)}</strong><small class="muted">${t.recorded ? `${num(t.recorded)} from the mic recorder` : "total of transcribed files"}</small></div>`,
+    `<div class="stat"><span>Speaking score</span><strong>${t.overall ?? "-"}${t.overall !== null ? `<span class="unit"> / 100</span>` : ""}</strong><small class="muted">${t.scored ? `${num(t.scored)} calls scored` : "no calls scored yet"}</small></div>`,
+    `<div class="stat ${t.failed ? "bad" : ""}"><span>Failed</span><strong>${num(t.failed)}</strong><small class="muted">no audio or broken file</small></div>`,
+  ].join("");
+}
+
+function renderSettings(data: any) {
   $("bridge-mode").innerHTML = boot.modes.map(([v, l]) => `<option value="${esc(v)}"${v === data.settings.mode ? " selected" : ""}>${esc(l)}</option>`).join("");
   $("bridge-language").innerHTML = boot.languages.map((n) => `<option${n === data.settings.language ? " selected" : ""}>${esc(n)}</option>`).join("");
   $("pin-state").textContent = data.pinSet ? "set (saving replaces it)" : "not set yet";
+}
+
+function renderTeam(data: any) {
+  lastTeam = data;
   const devices: any[] = data.devices || [];
-  const online = devices.filter((d) => pcState(d).online).length;
-  $("bridge-stats").innerHTML = devices.length
-    ? [
-        `<div class="stat"><span>PCs online</span><strong>${num(online)}<span class="muted" style="font-size:15px;font-weight:500"> / ${num(devices.length)}</span></strong></div>`,
-        stat("Transcribed today", devices.reduce((t, d) => t + Number(d.done_today || 0), 0), "good"),
-        stat("Waiting", devices.reduce((t, d) => t + Number(d.queue_size || 0), 0)),
-        stat("Failed (all time)", devices.reduce((t, d) => t + Number(d.failed || 0), 0), devices.some((d) => d.failed) ? "bad" : ""),
-      ].join("")
-    : "";
+  const t = data.totals;
+  $("bridge-range-label").textContent = rangeText(data.range);
   $("bridge-updated").textContent = `Updated ${dateTime.format(new Date())}`;
+  $("bridge-stats").innerHTML = devices.length
+    ? statTiles(t, `<div class="stat"><span>Computers online</span><strong>${num(data.online)}<span class="unit"> / ${num(data.pcs)}</span></strong><small class="muted">${num(data.pcs - data.online)} offline</small></div>`)
+    : "";
+  $("bridge-chart").innerHTML = barChart(
+    data.daily.map((d: any) => ({ day: d.day, value: d.done, tip: `${dayLabel(d.day)}: ${d.done} transcribed, ${minutes(d.minutes)}${d.failed ? `, ${d.failed} failed` : ""}${d.overall !== null ? `, score ${d.overall}` : ""}` })),
+  );
+  $("bridge-chart-note").textContent = `${num(t.done)} in total`;
+  $("bridge-quality").innerHTML = `<div class="stack">${meter("Fluency", t.fluency)}${meter("Proficiency", t.proficiency)}${meter("Professionalism", t.professionalism)}</div>`;
+
+  const latest = devices.map((d) => d.version).filter(Boolean).reduce((a: string, v: string) => (olderThan(a, v) ? v : a), "0");
   $("bridge-pcs").innerHTML = devices.length
-    ? devices.map((d) => {
+    ? `<table class="table leaderboard"><thead><tr>
+        <th class="r">#</th><th>Computer</th><th class="r">Sent</th><th class="r">Transcribed</th><th class="r">Minutes</th>
+        <th>Fluency</th><th>Proficiency</th><th>Professional</th><th class="r">Rank score</th></tr></thead><tbody>
+      ${devices.map((d) => {
         const state = pcState(d);
-        return `<div class="pc-card clickable${d.id === openPc ? " selected" : ""}" data-open="${esc(d.id)}" tabindex="0" role="button" aria-label="Details of ${esc(d.name)}">
-          <div class="pc-head"><strong>${esc(d.name)}</strong>${state.html}</div>
-          <div class="pc-big"><b>${num(d.done_today)}</b><span>transcribed today</span></div>
-          <div class="pc-nums">
-            <span><b>${num(d.done)}</b>total</span>
-            <span><b>${num(d.queue_size)}</b>waiting</span>
-            <span class="${d.failed ? "bad" : ""}"><b>${num(d.failed)}</b>failed</span>
-          </div>
-          <div class="pc-meta">
-            ${d.current_file ? `<span class="truncate" title="${esc(d.current_file)}">Now: ${esc(d.current_file)}</span>` : ""}
-            ${d.last_error ? `<span class="bad-text truncate" title="${esc(d.last_error)}">${esc(d.last_error)}</span>` : ""}
-            <span>Seen ${ago(d.last_seen_at)}${d.version ? ` · v${esc(d.version)}` : ""}</span>
-          </div>
-        </div>`;
-      }).join("")
-    : `<div class="card" style="grid-column:1/-1">${empty("monitor", "No PC yet", boot.team.canManage
-        ? "Give a PC a name below and press Get pairing code, then type the code in the Bridge app on that PC."
-        : "A manager of this team can connect PCs.")}</div>`;
+        const problem = problemOf(d);
+        const sub = !state.online ? `Last seen ${ago(d.last_seen_at)}`
+          : d.current_file ? `Now: ${esc(d.current_file)}`
+          : problem ? `<span class="warn-text">${esc(problem)}</span>`
+          : d.version ? `App v${esc(d.version)}` : "";
+        const old = d.version && olderThan(d.version, latest) ? `<span class="chip" title="A newer Bridge version (${esc(latest)}) is available on another PC">update available</span>` : "";
+        return `<tr class="clickable${d.id === openPc ? " selected" : ""}" data-open="${esc(d.id)}" tabindex="0" aria-label="Dashboard of ${esc(d.name)}">
+          <td class="r">${rankBadge(d.totals.done ? d.rank : null, devices.length) || `<span class="muted">-</span>`}</td>
+          <td><div class="lb-name"><strong>${esc(d.name)}</strong>${state.html}${old}</div><div class="muted small-text truncate" style="max-width:320px">${sub}</div></td>
+          <td class="r num">${num(d.totals.sent)}</td>
+          <td class="r num"><b>${num(d.totals.done)}</b>${d.totals.video ? `<div class="muted small-text">${num(d.totals.video)} video</div>` : ""}</td>
+          <td class="r num">${num(d.totals.minutes)}</td>
+          <td>${scoreCell(d.totals.fluency)}</td><td>${scoreCell(d.totals.proficiency)}</td><td>${scoreCell(d.totals.professionalism)}</td>
+          <td class="r num"><b>${d.totals.done ? d.rankScore : "-"}</b></td></tr>`;
+      }).join("")}</tbody></table>`
+    : `<div style="padding:8px">${empty("monitor", "No computer yet", boot.team.canManage
+        ? "Set a company code below. Then open the Bridge app on each PC, choose Join my company and type the code."
+        : "A manager of this team can connect computers.")}</div>`;
 }
 
 function renderPcDetail(data: any) {
   const d = data.device, t = data.totals;
   const state = pcState(d);
+  const problem = problemOf(d);
   const box = $("pc-detail");
   box.classList.remove("hidden");
+  const notes = [...new Set((data.files as any[]).map((f) => String(f.score_note || "")).filter(Boolean))].slice(0, 3);
   box.innerHTML = `
     <div class="card-head">
-      <div class="card-title"><span class="icon-box">${icon("monitor")}</span><div><h3>${esc(d.name)}</h3><p>Seen ${ago(d.last_seen_at)}${d.version ? ` · app v${esc(d.version)}` : ""}</p></div></div>
+      <div class="card-title"><span class="icon-box">${icon("monitor")}</span><div>
+        <h3 class="row" style="gap:8px">${esc(d.name)} ${rankBadge(t.done ? data.rank : null, data.teamSize)}</h3>
+        <p>${data.rank && t.done ? `Rank ${data.rank} of ${data.teamSize} · ` : ""}${state.online ? "Online" : `Last seen ${ago(d.last_seen_at)}`}${d.version ? ` · app v${esc(d.version)}` : ""} · ${esc(rangeText(data.range))}</p></div></div>
       <div class="row">${state.html}
+        ${boot.team.canManage ? `<button class="btn ghost small" type="button" data-rename="${esc(d.id)}" data-name="${esc(d.name)}">${icon("edit")}Rename</button>` : ""}
         ${d.sheet_url ? `<a class="btn ghost small" href="${esc(d.sheet_url)}" target="_blank" rel="noopener">${icon("sheet")}Sheet tab</a>` : ""}
         ${boot.team.canManage ? `<button class="btn danger small" type="button" data-remove="${esc(d.id)}" data-name="${esc(d.name)}">${icon("trash")}Remove</button>` : ""}
         <button class="btn quiet small icon-only" type="button" data-close="1" aria-label="Close">${icon("x")}</button></div>
     </div>
     <div class="card-body stack">
-      <div class="stats">${stat("Transcribed", t.done, "good")}${stat("Waiting", d.queue_size)}${stat("Failed", t.failed, t.failed ? "bad" : "")}${stat("Words", t.words)}</div>
-      <dl class="kv">
-        ${d.watch_folder ? `<dt>Folder</dt><dd>${esc(d.watch_folder)}</dd>` : ""}
-        <dt>Google Sheet</dt><dd>${d.sheet_enabled ? (d.sheet_url ? "On" : "On (the tab is made with the first file)") : "Switched off in the app"}</dd>
-        ${d.current_file ? `<dt>Now</dt><dd>${esc(d.current_file)}</dd>` : ""}
-        ${d.last_error ? `<dt>Last error</dt><dd class="bad-text">${esc(d.last_error)}</dd>` : ""}
-      </dl>
-      <div class="grid-2">
-        <div class="card flush"><div class="card-head"><h3>Per day</h3></div><div class="table-wrap" style="max-height:340px;overflow:auto"><table class="table">
-          <thead><tr><th>Day</th><th class="r">Done</th><th class="r">Failed</th><th class="r">Words</th></tr></thead><tbody>
-          ${data.days.length ? data.days.map((x: any) => `<tr><td>${esc(x.day)}</td><td class="r num">${num(x.done)}</td><td class="r num ${x.failed ? "bad-text" : ""}">${num(x.failed)}</td><td class="r num">${num(x.words)}</td></tr>`).join("") : `<tr><td colspan="4" class="muted">No file yet.</td></tr>`}
-        </tbody></table></div></div>
-        <div class="card flush"><div class="card-head"><h3>Latest files</h3><span class="muted small-text">${data.files.length} shown</span></div><div class="table-wrap" style="max-height:340px;overflow:auto"><table class="table">
-          <thead><tr><th>File</th><th>Status</th><th class="r">Words</th></tr></thead><tbody>
-          ${data.files.length ? data.files.map((f: any) => `<tr><td><div class="truncate" style="max-width:280px" title="${esc(f.name)}">${f.history_id && f.status === "done" ? `<a href="/history/${esc(f.history_id)}">${esc(f.name)}</a>` : esc(f.name)}</div><div class="muted small-text">${esc(f.file_day)} · ${esc(when(f.created_at))}</div>${f.error ? `<div class="bad-text small-text">${esc(f.error)}</div>` : ""}</td>
-            <td><span class="pill ${f.status === "done" ? "good" : "bad"}">${f.status === "done" ? "Done" : "Failed"}</span></td><td class="r num">${num(f.words)}</td></tr>`).join("") : `<tr><td colspan="3" class="muted">No file yet.</td></tr>`}
-        </tbody></table></div></div>
+      ${problem ? `<div class="notice warn">${icon("alert")}<span>${esc(problem)}</span></div>` : ""}
+      <div class="stats">${statTiles(t)}</div>
+      <div class="grid-chart">
+        <div class="card flush"><div class="card-head"><h3>Per day</h3><span class="muted small-text">${num(t.done)} transcribed</span></div><div class="card-body">${barChart(
+          data.daily.map((x: any) => ({ day: x.day, value: x.done, tip: `${dayLabel(x.day)}: ${x.done} transcribed, ${minutes(x.minutes)}${x.failed ? `, ${x.failed} failed` : ""}${x.overall !== null ? `, score ${x.overall}` : ""}` })),
+        )}</div></div>
+        <div class="card flush"><div class="card-head"><h3>Speaking quality</h3><span class="muted small-text">${t.scored ? `${num(t.scored)} calls` : ""}</span></div><div class="card-body stack">
+          ${meter("Fluency", t.fluency)}${meter("Proficiency", t.proficiency)}${meter("Professionalism", t.professionalism)}
+          ${notes.length ? `<div class="advice"><b>Latest advice</b>${notes.map((note) => `<p>${esc(note)}</p>`).join("")}</div>` : ""}
+        </div></div>
       </div>
+      <div class="card flush"><div class="card-head"><h3>Files</h3><span class="muted small-text">${data.files.length} shown</span></div><div class="table-wrap" style="max-height:420px;overflow:auto"><table class="table">
+        <thead><tr><th>File</th><th>Status</th><th class="r">Length</th><th class="r">Words</th><th>Score</th></tr></thead><tbody>
+        ${data.files.length ? data.files.map((f: any) => `<tr><td><div class="truncate" style="max-width:340px" title="${esc(f.name)}">${f.history_id && f.status === "done" ? `<a href="/history/${esc(f.history_id)}">${esc(f.name)}</a>` : esc(f.name)}</div>
+            <div class="muted small-text">${esc(when(f.created_at))}${f.media_kind === "video" ? " · video" : ""}${f.source === "recorder" ? " · mic recorder" : ""}</div>${f.error ? `<div class="bad-text small-text">${esc(f.error)}</div>` : ""}${f.score_note ? `<div class="small-text" style="color:var(--text-2)">${esc(f.score_note)}</div>` : ""}</td>
+          <td><span class="pill ${f.status === "done" ? "good" : "bad"}">${f.status === "done" ? "Done" : "Failed"}</span></td>
+          <td class="r num">${f.duration ? minutes(Math.max(1, Math.round(f.duration / 60))) : "-"}</td><td class="r num">${num(f.words)}</td>
+          <td>${f.score_overall !== null && f.score_overall !== undefined ? scoreCell(f.score_overall) : `<span class="muted small-text">${f.status !== "done" ? "-" : f.score_state === "skip" ? "too short" : f.score_state === "error" ? "-" : "scoring…"}</span>`}</td></tr>`).join("")
+          : `<tr><td colspan="5" class="muted">No file in this period.</td></tr>`}
+      </tbody></table></div></div>
     </div>`;
 }
 
@@ -156,7 +217,7 @@ async function loadPc() {
     return;
   }
   try {
-    renderPcDetail(await call(`/api/bridge/devices?id=${encodeURIComponent(openPc)}`));
+    renderPcDetail(await call(`/api/bridge/stats?id=${encodeURIComponent(openPc)}&${rangeQuery()}`));
   } catch (error) {
     openPc = "";
     $("pc-detail").classList.add("hidden");
@@ -164,30 +225,59 @@ async function loadPc() {
   }
 }
 
+let settingsLoaded = false;
 async function loadBridge() {
   try {
-    renderBridge(await call("/api/bridge/devices"));
+    if (!settingsLoaded && boot.team.canManage) {
+      renderSettings(await call("/api/bridge/devices"));
+      settingsLoaded = true;
+    }
+    renderTeam(await call(`/api/bridge/stats?${rangeQuery()}`));
     await loadPc();
   } catch (error) {
-    $("bridge-pcs").innerHTML = `<p class="notice error">${esc((error as Error).message)}</p>`;
+    $("bridge-pcs").innerHTML = `<p class="notice error" style="margin:16px">${esc((error as Error).message)}</p>`;
   }
 }
 
 function initBridge() {
+  initTooltips();
+  const range = $("bridge-range");
+  range.addEventListener("click", (e) => {
+    const b = (e.target as HTMLElement).closest<HTMLButtonElement>("button[data-days]");
+    if (!b) return;
+    range.querySelectorAll("button[data-days]").forEach((x) => x.setAttribute("aria-selected", String(x === b)));
+    const custom = b.dataset.days === "custom";
+    $("bridge-dates").classList.toggle("hidden", !custom);
+    if (custom) {
+      const today = new Date(Date.now() + 6 * 3600_000).toISOString().slice(0, 10);
+      const from = $<HTMLInputElement>("bridge-from"), to = $<HTMLInputElement>("bridge-to");
+      if (!to.value) to.value = today;
+      if (!from.value) from.value = new Date(Date.now() + 6 * 3600_000 - 29 * 86_400_000).toISOString().slice(0, 10);
+      return;
+    }
+    period = { days: Number(b.dataset.days) };
+    loadBridge();
+  });
+  $("bridge-apply").addEventListener("click", () => {
+    const from = $<HTMLInputElement>("bridge-from").value, to = $<HTMLInputElement>("bridge-to").value;
+    if (!from || !to) return toast("Choose both dates.", "error");
+    period = { from, to };
+    loadBridge();
+  });
   const open = async (id: string) => {
     openPc = id === openPc ? "" : id;
     await loadBridge();
-    if (openPc) $("pc-detail").scrollIntoView({ behavior: "smooth", block: "nearest" });
+    if (openPc) $("pc-detail").scrollIntoView({ behavior: "smooth", block: "start" });
   };
   $("bridge-pcs").addEventListener("click", (e) => {
-    const card = (e.target as HTMLElement).closest<HTMLElement>(".pc-card[data-open]");
-    if (card) open(card.dataset.open || "");
+    const row = (e.target as HTMLElement).closest<HTMLElement>("[data-open]");
+    if (row) open(row.dataset.open || "");
   });
   $("bridge-pcs").addEventListener("keydown", (e) => {
-    const card = (e.target as HTMLElement).closest<HTMLElement>(".pc-card[data-open]");
-    if (card && (e.key === "Enter" || e.key === " ")) {
+    const row = (e.target as HTMLElement).closest<HTMLElement>("[data-open]");
+    if (row && (e.key === "Enter" || e.key === " ")) {
       e.preventDefault();
-      open(card.dataset.open || "");
+      open(row.dataset.open || "");
     }
   });
   $("pc-detail").addEventListener("click", async (e) => {
@@ -195,11 +285,24 @@ function initBridge() {
     if (target.closest("button[data-close]")) {
       openPc = "";
       $("pc-detail").classList.add("hidden");
-      loadBridge();
+      if (lastTeam) renderTeam(lastTeam);
+      return;
+    }
+    const rename = target.closest<HTMLElement>("button[data-rename]");
+    if (rename) {
+      const name = prompt("New name for this computer (the Bridge app shows it within a minute):", rename.dataset.name || "");
+      if (!name || name.trim() === rename.dataset.name) return;
+      try {
+        const result = await call(`/api/bridge/stats?id=${encodeURIComponent(rename.dataset.rename || "")}`, "PATCH", { name });
+        toast(`Renamed to ${result.name}.`);
+        await loadBridge();
+      } catch (error) {
+        toast((error as Error).message, "error");
+      }
       return;
     }
     const remove = target.closest<HTMLElement>("button[data-remove]");
-    if (!remove || !confirm(`Remove ${remove.dataset.name}? It stops sending files until it is paired again. Its transcripts stay.`)) return;
+    if (!remove || !confirm(`Remove ${remove.dataset.name}? It stops sending files until it joins again. Its transcripts stay.`)) return;
     try {
       await call(`/api/bridge/devices?id=${encodeURIComponent(remove.dataset.remove || "")}`, "DELETE");
       openPc = "";
@@ -216,7 +319,7 @@ function initBridge() {
     try {
       const { code, expiresAt } = await call("/api/bridge/devices", "POST", { name });
       box.className = "notice info";
-      box.innerHTML = `<div class="stack tight"><span>Pairing code for <b>${esc(name)}</b>. Type it in the Bridge app within ${Math.round((expiresAt - Date.now()) / 60000)} minutes. It works once.</span><span class="pairing-code">${esc(code.slice(0, 4))}-${esc(code.slice(4))}</span></div>`;
+      box.innerHTML = `<div class="stack tight"><span>Pairing code for <b>${esc(name)}</b>. In the Bridge app choose <b>Pairing code</b> and type it within ${Math.round((expiresAt - Date.now()) / 60000)} minutes. It works once.</span><span class="pairing-code">${esc(code.slice(0, 4))}-${esc(code.slice(4))}</span></div>`;
       input.value = "";
     } catch (error) {
       box.className = "notice error";
@@ -228,7 +331,8 @@ function initBridge() {
     try {
       await call("/api/bridge/devices", "PATCH", { pin: input.value });
       input.value = "";
-      toast("PIN saved. Type it in the Bridge app when linking a PC.");
+      toast("Company code saved. Type it in the Bridge app to join a computer.");
+      settingsLoaded = false;
       await loadBridge();
     } catch (error) {
       toast((error as Error).message, "error");
@@ -238,7 +342,7 @@ function initBridge() {
     $(`bridge-${field}`).addEventListener("change", async (e) => {
       try {
         await call("/api/bridge/devices", "PATCH", { [field]: (e.target as HTMLSelectElement).value });
-        toast("Saved. PCs pick up the change within a minute.");
+        toast("Saved. Computers pick up the change within a minute.");
       } catch (error) {
         toast((error as Error).message, "error");
       }
@@ -247,7 +351,7 @@ function initBridge() {
   // Live status while the page is open and visible.
   setInterval(() => {
     if (!document.hidden && !$("bridge-pcs").closest("[data-panel]")!.classList.contains("hidden")) loadBridge();
-  }, 20_000);
+  }, 30_000);
 }
 
 // ---------- Google Drive ----------
