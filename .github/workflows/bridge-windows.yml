@@ -66,17 +66,19 @@ jobs:
           # The C# compiler that ships with Windows (.NET Framework 4.x) builds it: nothing to install.
           $fw = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319"
           $wpf = "$fw\WPF"
-          New-Item -ItemType Directory -Force -Path dist/stage/island | Out-Null
-          & "$fw\csc.exe" /nologo /target:winexe /optimize+ /platform:anycpu "/out:dist/stage/island/TeamcriberIsland.exe" "/win32icon:bridge/windows/bridge.ico" `
+          # Full Windows paths: csc reads a "/" inside an argument as the start of an option.
+          $root = (Get-Location).Path
+          New-Item -ItemType Directory -Force -Path "$root\dist\stage\island" | Out-Null
+          & "$fw\csc.exe" /nologo /target:winexe /optimize+ /platform:anycpu "/out:$root\dist\stage\island\TeamcriberIsland.exe" "/win32icon:$root\bridge\windows\bridge.ico" `
             "/reference:$wpf\PresentationFramework.dll" "/reference:$wpf\PresentationCore.dll" "/reference:$wpf\WindowsBase.dll" "/reference:$fw\System.Xaml.dll" `
-            bridge/island/Island.cs
+            "$root\bridge\island\Island.cs"
           if ($LASTEXITCODE -ne 0) { throw "The mic island did not compile." }
           Get-Item dist/stage/island/TeamcriberIsland.exe | Select-Object Name, Length
       - name: Start the mic island once (smoke test)
         shell: pwsh
         continue-on-error: true
         run: |
-          $psi = New-Object System.Diagnostics.ProcessStartInfo "dist/stage/island/TeamcriberIsland.exe", "--temp `"$env:RUNNER_TEMP`""
+          $psi = New-Object System.Diagnostics.ProcessStartInfo (Resolve-Path "dist\stage\island\TeamcriberIsland.exe").Path, "--temp `"$env:RUNNER_TEMP`""
           $psi.UseShellExecute = $false; $psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true
           $p = [System.Diagnostics.Process]::Start($psi)
           $read = $p.StandardOutput.ReadLineAsync()
