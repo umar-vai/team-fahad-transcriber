@@ -319,45 +319,12 @@ export class Wallpaper {
         child.on("error", (e) => (clearTimeout(timer), reject(e)));
         child.on("close", () => (clearTimeout(timer), resolve()));
       });
+      const drawn = () => fs.existsSync(file) && fs.statSync(file).size >= 5000;
       for (const browser of browsers) {
         await draw(browser).catch(() => {});
-        if (fs.existsSync(file) && fs.statSync(file).size >= 5000) break;
+        if (drawn()) break;
       }
-      if (!fs.existsSync(file) || fs.statSync(file).size < 5000) throw new Error("The browser could not draw the wallpaper.");
-      await powershell(SET_PS, { TF_FILE: original?.file && fs.existsSync(original.file) ? original.file : "", TF_STYLE: original?.style || "10", TF_TILE: original?.tile || "0" });
-      log("The original wallpaper is back.");
-    } catch (error) {
-      log(`Could not restore the wallpaper: ${error.message}`);
-    }
-    this.save({ original: null });
-    for (const name of fs.existsSync(this.dir) ? fs.readdirSync(this.dir) : []) if (name.startsWith("scores-")) fs.rmSync(path.join(this.dir, name), { force: true });
-  }
-
-  /** Photographs the wallpaper page with a Chromium browser at the screen's size and sets it as the desktop background. */
-  async apply() {
-    if (this.platform !== "win32") throw new Error("The wallpaper works on Windows only.");
-    if (this.state.busy) return this.view();
-    this.state.busy = true;
-    this.state.error = null;
-    try {
-      const browsers = findBrowsers();
-      if (!browsers.length) throw new Error("No Chromium browser (Edge, Chrome, Brave, Vivaldi, Opera, Dia) was found on this PC, so the wallpaper cannot be drawn.");
-      let [width, height] = (await powershell(SCREEN_PS).catch(() => "1920x1080")).split("x").map((n) => parseInt(n, 10));
-      if (!(width >= 640 && height >= 480)) [width, height] = [1920, 1080];
-      fs.mkdirSync(this.dir, { recursive: true });
-      // A new file name each time: Windows keeps showing a cached picture when the same path is set again.
-      const file = path.join(this.dir, `scores-${Date.now()}.png`);
-      await new Promise((resolve, reject) => {
-        const child = spawn(browser, [
-          "--headless=new", "--disable-gpu", "--hide-scrollbars", "--mute-audio", "--no-first-run", "--no-default-browser-check",
-          "--disable-extensions", "--force-device-scale-factor=1", `--user-data-dir=${path.join(this.dir, "browser")}`,
-          `--window-size=${width},${height}`, `--screenshot=${file}`, `http://127.0.0.1:${this.port}/wallpaper`,
-        ], { windowsHide: true, stdio: "ignore" });
-        const timer = setTimeout(() => child.kill(), 60_000);
-        child.on("error", (e) => (clearTimeout(timer), reject(e)));
-        child.on("close", () => (clearTimeout(timer), resolve()));
-      });
-      if (!fs.existsSync(file) || fs.statSync(file).size < 5000) throw new Error("Edge could not draw the wallpaper.");
+      if (!drawn()) throw new Error("The browser could not draw the wallpaper.");
       await powershell(SET_PS, { TF_FILE: file, TF_STYLE: "10", TF_TILE: "0" });
       for (const name of fs.readdirSync(this.dir)) if (name.startsWith("scores-") && path.join(this.dir, name) !== file) fs.rmSync(path.join(this.dir, name), { force: true });
       this.save({ lastAppliedAt: Date.now() });
