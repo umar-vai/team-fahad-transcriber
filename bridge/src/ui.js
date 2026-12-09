@@ -11,6 +11,7 @@ import { VERSION } from "./paths.js";
 import { PAGE } from "./page.js";
 
 export const UI_PORT = Number(process.env.BRIDGE_PORT) || 47821;
+const STARTED_AT = Date.now();
 
 /**
  * The folder picker. A hidden PowerShell cannot show a dialog in front of other windows by itself, so the dialog
@@ -60,7 +61,7 @@ function openInBrowser(url) {
   } catch {}
 }
 
-export function startUi(bridge, store, { port = UI_PORT, updater = null, openUrl = openInBrowser } = {}) {
+export function startUi(bridge, store, { port = UI_PORT, updater = null, stats = null, wallpaper = null, recorder = null, openUrl = openInBrowser } = {}) {
   /** The "Sign in with Google" request that is waiting for approval on the website. */
   let pendingLogin = null;
   const api = new Api(store, VERSION);
@@ -88,6 +89,8 @@ export function startUi(bridge, store, { port = UI_PORT, updater = null, openUrl
     if (!allowedHosts.has(String(req.headers.host))) return send(res, 403, { error: "Not allowed." });
     const url = new URL(req.url, `http://${req.headers.host}`);
     if (req.method === "GET" && url.pathname === "/") return send(res, 200, PAGE, "text/html; charset=utf-8");
+    // The wallpaper page: photographed by Edge for the desktop, and shown as a preview in the window.
+    if (req.method === "GET" && url.pathname === "/wallpaper" && wallpaper) return send(res, 200, wallpaper.html({ theme: url.searchParams.get("theme") || undefined }), "text/html; charset=utf-8");
     if (req.method === "GET" && url.pathname === "/api/status") {
       return send(res, 200, {
         version: VERSION,
@@ -109,6 +112,14 @@ export function startUi(bridge, store, { port = UI_PORT, updater = null, openUrl
         settings: bridge.remote?.settings || null,
         choices: bridge.remote?.choices || null,
         update: updater ? { ...updater.state } : null,
+        autoUpdate: store.config.autoUpdate !== false,
+        team: bridge.remote?.team || null,
+        me: stats ? stats.view() : null,
+        wallpaper: wallpaper ? wallpaper.view() : null,
+        recorder: recorder ? recorder.view() : null,
+        platform: process.platform,
+        hostname: os.hostname(),
+        startedAt: STARTED_AT,
         log: recentLog().slice(-25),
       });
     }
@@ -124,16 +135,20 @@ export function startUi(bridge, store, { port = UI_PORT, updater = null, openUrl
         bridge.status.lastError = null;
         bridge.lastBeat = 0;
         bridge.nudge();
+        stats?.clear();
+        stats?.refresh({ force: true }).catch(() => {});
         return send(res, 200, { ok: true, name: result.name });
       }
       if (url.pathname === "/api/link-list") return send(res, 200, await api.linkList(String(body.pin || "")));
       if (url.pathname === "/api/link") {
-        const result = await api.link(String(body.pin || ""), String(body.key || ""));
+        const result = await api.link(String(body.pin || ""), String(body.key || ""), body.name === undefined ? undefined : String(body.name));
         store.saveConfig({ token: result.token, deviceName: result.name, deviceKind: "team", account: "" });
         bridge.status.needsPairing = false;
         bridge.status.lastError = null;
         bridge.lastBeat = 0;
         bridge.nudge();
+        stats?.clear();
+        stats?.refresh({ force: true }).catch(() => {});
         return send(res, 200, { ok: true, name: result.name });
       }
       if (url.pathname === "/api/folder") {
@@ -181,10 +196,14 @@ export function startUi(bridge, store, { port = UI_PORT, updater = null, openUrl
       }
       if (url.pathname === "/api/prefs") {
         const patch = {};
-        for (const key of ["sheet", "mode", "language"]) if (body[key] !== undefined) patch[key] = body[key];
+        for (const key of ["sheet", "mode", "language", "name"]) if (body[key] !== undefined) patch[key] = body[key];
         const result = await api.prefs(patch);
-        bridge.remote = { kind: result.kind, account: result.account, sheetEnabled: result.sheetEnabled, settings: result.settings, choices: result.choices };
+        bridge.remote = { kind: result.kind, account: result.account, sheetEnabled: result.sheetEnabled, settings: result.settings, choices: result.choices, team: result.team || null };
         bridge.settings = result.settings;
+        if (result.name && result.name !== store.config.deviceName) {
+          store.saveConfig({ deviceName: result.name });
+          stats?.refresh({ force: true }).catch(() => {});
+        }
         return send(res, 200, { ok: true });
       }
       if (url.pathname === "/api/reset") {
@@ -193,6 +212,7 @@ export function startUi(bridge, store, { port = UI_PORT, updater = null, openUrl
         await api.leave().catch(() => {});
         pendingLogin = null;
         store.saveConfig({ token: "", deviceName: "", deviceKind: "", account: "" });
+        stats?.clear();
         bridge.remote = null;
         bridge.settings = null;
         bridge.status.needsPairing = false;
@@ -200,6 +220,21 @@ export function startUi(bridge, store, { port = UI_PORT, updater = null, openUrl
         return send(res, 200, { ok: true });
       }
       if (url.pathname === "/api/browse") return send(res, 200, await browseFolder());
+      if (url.pathname === "/api/me" && stats) return send(res, 200, await stats.refresh({ force: Boolean(body.force) }));
+      if (url.pathname === "/api/settings") {
+        if (body.autoUpdate !== undefined) store.saveConfig({ autoUpdate: Boolean(body.autoUpdate) });
+        return send(res, 200, { ok: true });
+      }
+      if (url.pathname === "/api/wallpaper" && wallpaper) return send(res, 200, await wallpaper.update(body));
+      if (url.pathname === "/api/wallpaper/apply" && wallpaper) {
+        await stats?.refresh({ force: true }).catch(() => {});
+        return send(res, 200, await wallpaper.apply());
+      }
+      if (url.pathname === "/api/recorder" && recorder) return send(res, 200, recorder.update(body));
+      if (url.pathname === "/api/recorder/command" && recorder) {
+        recorder.command(String(body.cmd || ""));
+        return send(res, 200, { ok: true });
+      }
       if (url.pathname === "/api/retry") return send(res, 200, { count: bridge.retryFailed() });
       return send(res, 404, { error: "Not found." });
     } catch (error) {

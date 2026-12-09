@@ -12,6 +12,20 @@ through https://transcribe.abdullahfahad.com and added, with its date, to that P
 5. **No internet or busy Gemini:** the file waits on the PC and is sent later, nothing is lost. Every file has a fingerprint (size plus the first and last megabyte), so the website never does the same recording twice, even if it is renamed or the bridge is reinstalled.
 6. **A file that cannot work** (no audio, corrupt) is added to the sheet as a *Failed* row with the reason. If it works later, that row is replaced.
 
+## The app window (version 1.4)
+
+The window has five pages, in simple English:
+
+- **Overview:** this PC's numbers for Today, 7, 15 and 30 days (transcribed, files sent, audio and video, audio length, failed), its **rank in the company** (for example #3 of 18), the three speaking scores (fluency, proficiency, professionalism, 0 to 100, scored by Gemini from each transcript) with a tip, and a 30-day chart. Rank score = 50% speaking quality + 50% workload (calls and minutes), so both quality and effort count.
+- **Activity:** the file being transcribed, the queue, finished and failed files, and the technical log.
+- **Mic recorder:** shows a small glass "island" at the top middle of the screen that records the microphone **and** the computer's sound (both sides of an online call). One click starts or stops, a double click pauses (both can be changed). It stays on screen when the window is closed and moves with the Bridge in the tray. Recordings are saved as MP3 named `Mic recording <date time>.mp3`, by default into the watched folder, so they are transcribed and scored automatically. Program: `bridge/island/Island.cs` (WPF + WASAPI, built by the Windows workflow with the C# compiler that ships with Windows).
+- **Wallpaper:** puts the rank, numbers and scores on the Windows desktop wallpaper and updates it 2 or 3 times a day (9:00 and 17:00, or 9:00, 13:00 and 18:00). Three styles. Turning it off puts the person's own wallpaper back.
+- **Settings:** rename the computer (the website gets the new name at once), folder, Google Sheet switch, automatic updates, disconnect.
+
+**Offline is not an error:** without internet the window and the website show a red **Offline** label; files wait on the PC and are sent when the internet is back.
+
+**Joining a company:** on the connect screen choose *Join my company*, type the company code (the Team PIN from the website's Automation page) and a name for the computer. Every PC of a company is then listed on that company's dashboard with its numbers and the leaderboard.
+
 Security: each PC has its own secret token (shown once while pairing, stored on the website only as a hash). Remove a PC on the **Auto** page and its token stops working at once. The setup page only listens on `127.0.0.1` and refuses requests from other websites.
 
 ## Install on a PC (about 2 minutes)
@@ -35,7 +49,7 @@ Windows may show **"Windows protected your PC"** the first time, because the fil
 What you get: a **Team Fahad Bridge** icon on the desktop and in the Start menu (opens the status window), and the bridge starts by itself every time Windows signs in, with **no window, only the icon in the system tray** (next to the clock; it may be under the ^ arrow). Double click the icon, or right click and *Open status window*, to see the status; right click and *Exit* stops it until the next sign-in. Closing the window does not stop it. By default only files that arrive **after** setup are transcribed; tick "also transcribe the files already in the folder" to include the old ones.
 
 - **Silent install for many PCs:** `TeamFahadBridge-Setup.exe /SILENT` (add `/DIR="D:\Bridge"` to choose the folder).
-- **Update:** from version 1.2.0 on the app updates itself. It checks every 6 hours (and when you press the check button); when a newer version exists the status window shows **"New version X is available"**, and one click on *Update now* downloads it, verifies it (SHA-256 from `latest.json` in the release) and installs it silently. The app restarts by itself and keeps its settings. Versions before 1.2.0 need the newer Setup.exe run once by hand (run it over the old one; settings are kept).
+- **Update:** from version 1.4.0 updates install **by themselves** (when no file is being transcribed and nothing is recording; can be switched off in Settings). From 1.2.0 to 1.3.x the window shows *Update now* and needs one click. It checks every 3 hours (and when you press the check button); when a newer version exists the status window shows **"New version X is available"**, and one click on *Update now* downloads it, verifies it (SHA-256 from `latest.json` in the release) and installs it silently. The app restarts by itself and keeps its settings. Versions before 1.2.0 need the newer Setup.exe run once by hand (run it over the old one; settings are kept).
 - **Remove:** Windows Settings, Apps, *Team Fahad Bridge*, Uninstall.
 - Files: program in `%LOCALAPPDATA%\Programs\TeamFahadBridge`; settings, list of finished files and log in `%APPDATA%\TeamFahadBridge`.
 
@@ -49,4 +63,4 @@ npm test        # needs ffmpeg on PATH; uses a fake website, no network
 No npm dependencies: only Node 22 built-ins. `FFMPEG_PATH`, `BRIDGE_DATA_DIR` and `BRIDGE_PORT` can override the defaults.
 The installer is built by `.github/workflows/bridge-windows.yml` with Inno Setup (`bridge/windows/TeamFahadBridge.iss`). The workflow also installs it silently on a Windows runner, checks that the app answers and uninstalls it, so a broken installer fails the build.
 
-Server side: `web/src/lib/bridge.ts`, `web/src/pages/api/bridge/*`, migration `web/migrations/0006_bridge.sql`.
+Server side: `web/src/lib/bridge.ts`, `web/src/pages/api/bridge/*`, migrations `web/migrations/0006_bridge.sql` and `0012_bridge_analytics.sql` (stats and scores), `web/src/lib/analytics.ts`, `web/src/lib/scoring.ts`.

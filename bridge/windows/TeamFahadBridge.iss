@@ -32,6 +32,7 @@ Source: "{#Stage}\node.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Stage}\package.json"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Stage}\src\*"; DestDir: "{app}\src"; Flags: ignoreversion recursesubdirs
 Source: "{#Stage}\ffmpeg\*"; DestDir: "{app}\ffmpeg"; Flags: ignoreversion recursesubdirs
+Source: "{#Stage}\island\*"; DestDir: "{app}\island"; Flags: ignoreversion recursesubdirs
 Source: "start-bridge.vbs"; DestDir: "{app}"; Flags: ignoreversion
 Source: "open-window.vbs"; DestDir: "{app}"; Flags: ignoreversion
 Source: "stop-bridge.ps1"; DestDir: "{app}"; Flags: ignoreversion

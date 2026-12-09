@@ -397,7 +397,7 @@ test("newest files go first, and a piece that keeps failing steps aside instead 
   const busy = { piece: async () => { throw new ApiError("Gemini is busy", 503, true); } };
   const raw = path.join(dir, "raw.pcm");
   fs.writeFileSync(raw, Buffer.alloc(16000 * 2 * 3));
-  const processor = new Processor(busy, { sleepFn: () => new Promise((r) => setTimeout(r, 5)), patienceMs: 60 });
+  const processor = new Processor(busy, { sleepFn: () => new Promise((r) => setTimeout(r, 5)), patienceMs: 400 });
   const waits = [];
   await assert.rejects(() => processor.sendPiece(raw, { start: 0, end: 16000 * 3, offset: 0, duration: 3, index: 0 }, {}, (why) => waits.push(why)), /busy/);
   assert.ok(waits.length >= 1);

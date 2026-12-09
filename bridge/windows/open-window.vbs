@@ -6,7 +6,7 @@ sh.CurrentDirectory = dir
 sh.Run """" & dir & "\node.exe"" """ & dir & "\src\index.js""", 0, False
 WScript.Sleep 2500
 url = "http://127.0.0.1:47821"
-size = " --window-size=560,860"
+size = " --window-size=1120,780"
 On Error Resume Next
 sh.Run "msedge.exe --app=" & url & size, 1, False
 If Err.Number <> 0 Then
