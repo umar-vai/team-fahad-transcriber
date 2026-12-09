@@ -6,7 +6,7 @@ import { authDevice, deviceView, leaveDevice, saveDevicePrefs } from "../../../l
 export const POST: APIRoute = handler(async (context) => {
   const device = await authDevice(context.request);
   const body: any = await context.request.json().catch(() => ({}));
-  await saveDevicePrefs(device, { sheet: body.sheet, mode: body.mode, language: body.language });
+  await saveDevicePrefs(device, { sheet: body.sheet, mode: body.mode, language: body.language, name: body.name });
   const fresh = await authDevice(context.request);
   return json({ ok: true, ...(await deviceView(fresh)) });
 });

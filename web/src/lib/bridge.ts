@@ -4,7 +4,7 @@
  * audio is not stored. When all pieces are back, the PC sends them to /api/bridge/complete, which saves the
  * transcript to History and adds a row (with the date) to that PC's tab in Google Sheets.
  */
-import { env } from "cloudflare:workers";
+import { env, waitUntil } from "cloudflare:workers";
 import { LANGUAGES } from "./gemini";
 import { HttpError } from "./http";
 import { appendSheetRow, createSheetTab, replaceFailedRow, sheetRow, sheetsConfigured, type SheetTab } from "./sheets";
@@ -12,6 +12,40 @@ import { clock, mergePieces, speakerTranscript, type PieceResult } from "./segme
 import { dayFromName, dayOf } from "./autodrive";
 import type { BatchMode } from "../batch/runner";
 import { effectiveSpreadsheet, getWorkspace, type Workspace } from "./workspaces";
+import { mediaKind } from "./analytics";
+import { scoreFile } from "./scoring";
+
+/** Runs work after the reply is sent (scoring). Outside a request (tests) it simply runs on. */
+function background(work: Promise<unknown>): void {
+  const safe = work.catch((error) => console.error("Background work failed:", error));
+  try {
+    waitUntil(safe);
+  } catch {}
+}
+
+export const MAX_NAME_LENGTH = 60;
+
+/** A computer name as people type it: trimmed, single spaces, at most 60 characters. */
+export function cleanName(raw: unknown): string {
+  return String(raw ?? "").replace(/\s+/g, " ").trim().slice(0, MAX_NAME_LENGTH);
+}
+
+/** Two PCs of one team may not share a name: the name is how the dashboards and the sheet tell them apart. */
+async function assertNameFree(workspaceId: string, name: string, exceptId = ""): Promise<void> {
+  const taken = await env.DB.prepare("SELECT 1 AS x FROM bridge_devices WHERE kind = 'team' AND workspace_id = ? AND LOWER(name) = LOWER(?) AND id != ? LIMIT 1")
+    .bind(workspaceId, name, exceptId)
+    .first();
+  if (taken) throw new HttpError(409, `Another computer of this team is already called "${name}". Choose a different name.`);
+}
+
+/** Renames a PC (from the app or the website). The dashboards and History use the new name from now on. */
+export async function renameDevice(device: Pick<BridgeDevice, "id" | "kind" | "workspace_id">, raw: unknown): Promise<string> {
+  const name = cleanName(raw);
+  if (name.length < 2) throw new HttpError(400, "Give the computer a name of at least 2 characters.");
+  if (device.kind === "team") await assertNameFree(device.workspace_id || DEFAULT_WORKSPACE, name, device.id);
+  await env.DB.prepare("UPDATE bridge_devices SET name = ? WHERE id = ?").bind(name, device.id).run();
+  return name;
+}
 
 /** Team PCs made before teams existed belong to the original team. */
 const DEFAULT_WORKSPACE = "team-fahad";
@@ -90,7 +124,10 @@ export async function settingsFor(device: BridgeDevice): Promise<{ mode: string;
 /** What the app shows in its settings: choices only exist for what this kind of PC may change. */
 export async function deviceView(device: BridgeDevice) {
   const account = device.kind === "personal" ? await env.DB.prepare("SELECT email FROM users WHERE id = ?").bind(device.user_id).first<{ email: string }>() : null;
+  const workspace = device.kind === "team" ? await deviceWorkspace(device) : null;
   return {
+    name: device.name,
+    team: workspace?.name || null,
     kind: device.kind,
     account: account?.email || null,
     sheetEnabled: device.kind === "team" && Boolean(device.sheet_enabled),
@@ -100,7 +137,8 @@ export async function deviceView(device: BridgeDevice) {
 }
 
 /** The app changes its own settings: the sheet switch (team PC) or style and language (personal PC). */
-export async function saveDevicePrefs(device: BridgeDevice, patch: { sheet?: unknown; mode?: unknown; language?: unknown }): Promise<void> {
+export async function saveDevicePrefs(device: BridgeDevice, patch: { sheet?: unknown; mode?: unknown; language?: unknown; name?: unknown }): Promise<void> {
+  if (patch.name !== undefined) device.name = await renameDevice(device, patch.name);
   if (patch.sheet !== undefined && device.kind === "team") {
     await env.DB.prepare("UPDATE bridge_devices SET sheet_enabled = ? WHERE id = ?").bind(patch.sheet ? 1 : 0, device.id).run();
   }
@@ -266,6 +304,12 @@ async function checkLinkPin(rawPin: string): Promise<{ workspaceId: string; user
   throw new HttpError(403, locked ? `Too many wrong PINs. Try again in ${PIN_LOCK_MINUTES} minutes.` : "The PIN is wrong.");
 }
 
+/** The name of the team a PIN belongs to (shown in the app before linking). */
+export async function linkTeam(pin: string): Promise<string | null> {
+  const { workspaceId } = await checkLinkPin(pin);
+  return (await getWorkspace(workspaceId))?.name || null;
+}
+
 export interface LinkChoice {
   key: string;
   name: string;
@@ -290,12 +334,23 @@ export async function linkChoices(pin: string): Promise<LinkChoice[]> {
  * The new PC takes the place of the chosen computer: same name, same sheet tab, same History owner. A new token
  * replaces the old one, so a computer that was linked before stops working at once (only one PC per name).
  */
-export async function linkDevice(pin: string, key: string): Promise<{ token: string; deviceId: string; name: string }> {
+export async function linkDevice(pin: string, key: string, newName?: unknown): Promise<{ token: string; deviceId: string; name: string; team?: string }> {
   const { userId, workspaceId } = await checkLinkPin(pin);
   const [kind, id] = String(key || "").split(/:(.+)/);
   const token = randomToken(32);
   const tokenHash = await sha256(token);
   const now = Date.now();
+  if (kind === "new") {
+    // A brand new computer joins the team with the company code and the name it chose.
+    const name = cleanName(newName);
+    if (name.length < 2) throw new HttpError(400, "Give this computer a name of at least 2 characters, for example the representative's name.");
+    await assertNameFree(workspaceId, name);
+    const deviceId = crypto.randomUUID();
+    await env.DB.prepare("INSERT INTO bridge_devices (id, user_id, name, token_hash, created_at, last_seen_at, workspace_id) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .bind(deviceId, userId, name, tokenHash, now, now, workspaceId)
+      .run();
+    return { token, deviceId, name };
+  }
   if (kind === "device" && id) {
     const device = await env.DB.prepare("SELECT id, name FROM bridge_devices WHERE id = ? AND kind = 'team' AND workspace_id = ?").bind(id, workspaceId).first<{ id: string; name: string }>();
     if (!device) throw new HttpError(404, "This computer was removed from the website. Pick another one.");
@@ -391,23 +446,24 @@ interface FileRow {
 }
 
 /** The file's row number, created once so every repeat (after a network error) lands on the same row. */
-async function claimRow(device: BridgeDevice, info: FileInfo, status: "done" | "failed", extra: { historyId?: string; words?: number; error?: string }): Promise<FileRow & { replacedFailed: boolean }> {
+async function claimRow(device: BridgeDevice, info: FileInfo, status: "done" | "failed", extra: { historyId?: string; words?: number; error?: string; duration?: number; source?: string }): Promise<FileRow & { replacedFailed: boolean }> {
   const existing = await env.DB.prepare("SELECT row_no, status, sheet_done, history_id FROM bridge_files WHERE device_id = ? AND fingerprint = ?").bind(device.id, info.fingerprint).first<FileRow>();
   if (existing) {
     // A failed file that later works: keep its row number and replace the Failed row.
     if (existing.status === "failed" && status === "done") {
-      await env.DB.prepare("UPDATE bridge_files SET status = 'done', history_id = ?, words = ?, error = NULL, sheet_done = 0 WHERE device_id = ? AND fingerprint = ?")
-        .bind(extra.historyId || null, extra.words || 0, device.id, info.fingerprint)
+      await env.DB.prepare("UPDATE bridge_files SET status = 'done', history_id = ?, words = ?, duration = ?, error = NULL, sheet_done = 0, score_state = NULL WHERE device_id = ? AND fingerprint = ?")
+        .bind(extra.historyId || null, extra.words || 0, extra.duration || null, device.id, info.fingerprint)
         .run();
       return { ...existing, status: "done", sheet_done: 0, history_id: extra.historyId || null, replacedFailed: true };
     }
     return { ...existing, replacedFailed: false };
   }
   await env.DB.prepare(
-    `INSERT OR IGNORE INTO bridge_files (device_id, fingerprint, name, file_day, status, row_no, history_id, words, error, created_at)
-     VALUES (?1, ?2, ?3, ?4, ?5, (SELECT COALESCE(MAX(row_no), 0) + 1 FROM bridge_files WHERE device_id = ?1), ?6, ?7, ?8, ?9)`,
+    `INSERT OR IGNORE INTO bridge_files (device_id, fingerprint, name, file_day, status, row_no, history_id, words, error, created_at, duration, media_kind, source, score_state)
+     VALUES (?1, ?2, ?3, ?4, ?5, (SELECT COALESCE(MAX(row_no), 0) + 1 FROM bridge_files WHERE device_id = ?1), ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)`,
   )
-    .bind(device.id, info.fingerprint, info.name, fileDay(info), status, extra.historyId || null, extra.words || 0, extra.error || null, Date.now())
+    .bind(device.id, info.fingerprint, info.name, fileDay(info), status, extra.historyId || null, extra.words || 0, extra.error || null, Date.now(),
+      extra.duration || null, mediaKind(info.name), extra.source === "recorder" ? "recorder" : "folder", status === "done" ? null : "skip")
     .run();
   const row = await env.DB.prepare("SELECT row_no, status, sheet_done, history_id FROM bridge_files WHERE device_id = ? AND fingerprint = ?").bind(device.id, info.fingerprint).first<FileRow>();
   return { ...row!, replacedFailed: false };
@@ -454,7 +510,8 @@ export async function completeFile(device: BridgeDevice, rawBody: any): Promise<
 
   const historyId = `bridge-${device.id}-${info.fingerprint}`;
   const words = (merged.transcript.match(/\S+/g) || []).length;
-  const file = await claimRow(device, info, "done", { historyId, words });
+  const source = rawBody?.source === "recorder" ? "recorder" : "folder";
+  const file = await claimRow(device, info, "done", { historyId, words, duration, source });
   if (file.status === "done" && file.sheet_done) return { ok: true, duplicate: true, words };
 
   const language = LANGUAGES[String(rawBody?.language || "")] ? String(rawBody.language) : settings.language;
@@ -479,6 +536,8 @@ export async function completeFile(device: BridgeDevice, rawBody: any): Promise<
     transcript: detailed && merged.segments.length ? speakerTranscript(merged.segments) : merged.transcript,
     date: day,
   });
+  // The fluency and proficiency score is worked out after the reply, so the PC does not wait for it.
+  background(scoreFile(device.id, info.fingerprint));
   return { ok: true, words };
 }
 
@@ -487,7 +546,7 @@ export async function failFile(device: BridgeDevice, rawBody: any, duration = 0)
   const info = readFileInfo(rawBody);
   const error = String(rawBody?.error || "Could not transcribe this file.").slice(0, 400);
   const settings = await settingsFor(device);
-  const file = await claimRow(device, info, "failed", { error });
+  const file = await claimRow(device, info, "failed", { error, duration, source: rawBody?.source });
   if (file.sheet_done) return { ok: true };
   await writeSheetRow(device, info, file, {
     index: file.row_no,
