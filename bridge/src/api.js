@@ -55,8 +55,8 @@ export class Api {
   }
 
   /** Take over the chosen computer: same name, same sheet tab. The old computer is switched off. */
-  link(pin, key) {
-    return this.call("/api/bridge/link", { auth: false, headers: { "content-type": "application/json" }, body: JSON.stringify({ pin, key }) });
+  link(pin, key, name) {
+    return this.call("/api/bridge/link", { auth: false, headers: { "content-type": "application/json" }, body: JSON.stringify({ pin, key, name }) });
   }
 
   /** "Sign in with Google": ask for an approval request, then wait until the person allows it on the website. */
@@ -76,6 +76,11 @@ export class Api {
   /** This app is reset: a personal PC removes itself from the website. */
   leave() {
     return this.call("/api/bridge/prefs", { method: "DELETE", timeoutMs: 15_000 });
+  }
+
+  /** This PC's numbers, scores and rank (today, 7, 15 and 30 days). */
+  me() {
+    return this.call("/api/bridge/me", { method: "GET", timeoutMs: 30_000 });
   }
 
   heartbeat(info) {

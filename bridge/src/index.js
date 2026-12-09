@@ -12,6 +12,10 @@ import { Store } from "./store.js";
 import { startTray } from "./tray.js";
 import { Updater } from "./updater.js";
 import { UI_PORT, startUi } from "./ui.js";
+import { Stats } from "./stats.js";
+import { Wallpaper } from "./wallpaper.js";
+import { Recorder } from "./recorder.js";
+import { openWindow } from "./tray.js";
 
 const self = fileURLToPath(import.meta.url);
 
@@ -31,9 +35,13 @@ async function work() {
   const store = new Store();
   const api = new Api(store, VERSION);
   const bridge = new Bridge(store, api);
-  const updater = new Updater(VERSION);
+  const stats = new Stats(store, api);
+  const wallpaper = new Wallpaper(store, stats, { port: UI_PORT });
+  const recorder = new Recorder(store, { onOpen: openWindow });
+  // Updates install by themselves, but never in the middle of a file or a recording.
+  const updater = new Updater(VERSION, { autoInstall: () => store.config.autoUpdate !== false && bridge.status.phase !== "working" && !recorder.busy });
   try {
-    await startUi(bridge, store, { updater });
+    await startUi(bridge, store, { updater, stats, wallpaper, recorder });
   } catch (error) {
     if (error.code === "EADDRINUSE") {
       log("The bridge is already running on this PC.");
@@ -46,7 +54,14 @@ async function work() {
   process.on("unhandledRejection", (error) => log(`Unexpected problem: ${error?.stack || error}`));
   // Only the tray icon is visible after sign-in. "Exit" ends this worker with code 0, so the supervisor stops too.
   updater.start();
-  startTray({ onExit: () => process.exit(0) });
+  stats.start();
+  wallpaper.start();
+  recorder.start();
+  const exit = () => {
+    recorder.stop();
+    setTimeout(() => process.exit(0), 300);
+  };
+  startTray({ onExit: exit });
   await bridge.loop();
 }
 

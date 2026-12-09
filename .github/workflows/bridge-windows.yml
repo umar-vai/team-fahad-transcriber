@@ -22,7 +22,8 @@ concurrency:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    # Pinned: newer Ubuntu runner images do not offer the ffmpeg package by default.
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     defaults:
       run:
@@ -32,7 +33,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: sudo add-apt-repository -y universe && sudo apt-get update && sudo apt-get install -y ffmpeg
       - run: npm test
 
   package:
@@ -59,6 +60,32 @@ jobs:
           Copy-Item (Get-ChildItem ffmpeg-unpacked -Recurse -Filter LICENSE.txt | Select-Object -First 1).FullName "$stage/ffmpeg/LICENSE.txt"
           & "$stage/ffmpeg/ffmpeg.exe" -version | Select-Object -First 1
           & "$stage/node.exe" --version
+      - name: Build the mic island (TeamcriberIsland.exe)
+        shell: pwsh
+        run: |
+          # The C# compiler that ships with Windows (.NET Framework 4.x) builds it: nothing to install.
+          $fw = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319"
+          $wpf = "$fw\WPF"
+          # Full Windows paths: csc reads a "/" inside an argument as the start of an option.
+          $root = (Get-Location).Path
+          New-Item -ItemType Directory -Force -Path "$root\dist\stage\island" | Out-Null
+          & "$fw\csc.exe" /nologo /target:winexe /optimize+ /platform:anycpu "/out:$root\dist\stage\island\TeamcriberIsland.exe" "/win32icon:$root\bridge\windows\bridge.ico" `
+            "/reference:$wpf\PresentationFramework.dll" "/reference:$wpf\PresentationCore.dll" "/reference:$wpf\WindowsBase.dll" "/reference:$fw\System.Xaml.dll" `
+            "$root\bridge\island\Island.cs"
+          if ($LASTEXITCODE -ne 0) { throw "The mic island did not compile." }
+          Get-Item dist/stage/island/TeamcriberIsland.exe | Select-Object Name, Length
+      - name: Start the mic island once (smoke test)
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $psi = New-Object System.Diagnostics.ProcessStartInfo (Resolve-Path "dist\stage\island\TeamcriberIsland.exe").Path, "--temp `"$env:RUNNER_TEMP`""
+          $psi.UseShellExecute = $false; $psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true
+          $p = [System.Diagnostics.Process]::Start($psi)
+          $read = $p.StandardOutput.ReadLineAsync()
+          if (-not $read.Wait(15000)) { $p.Kill(); throw "The island did not answer." }
+          Write-Host "Island said: $($read.Result)"
+          $p.StandardInput.WriteLine('{"cmd":"quit"}')
+          if (-not $p.WaitForExit(10000)) { $p.Kill(); throw "The island did not quit." }
       - name: Check audio decoding and MP3 encoding with the staged ffmpeg
         shell: pwsh
         run: |
@@ -84,7 +111,7 @@ jobs:
           $setup = Start-Process dist/TeamFahadBridge-Setup.exe -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=$dir" -PassThru
           if (-not $setup.WaitForExit(300000)) { throw "The installer did not finish within 5 minutes." }
           if ($setup.ExitCode -ne 0) { throw "The installer failed with exit code $($setup.ExitCode)." }
-          foreach ($f in "node.exe", "src\index.js", "ffmpeg\ffmpeg.exe", "open-window.vbs", "start-bridge.vbs", "unins000.exe") {
+          foreach ($f in "node.exe", "src\index.js", "src\page.html", "island\TeamcriberIsland.exe", "ffmpeg\ffmpeg.exe", "open-window.vbs", "start-bridge.vbs", "unins000.exe") {
             if (-not (Test-Path (Join-Path $dir $f))) { throw "Not installed: $f" }
           }
           $status = $null

@@ -1,0 +1,916 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TEAMCRIBER Bridge</title>
+<style>
+  :root {
+    --bg: #f4f6f7; --surface: #ffffff; --surface-2: #f0f3f4; --surface-3: #e5eaec; --line: #e1e6e9; --line-strong: #cdd5da;
+    --text: #0f1a1f; --text-2: #3d4b53; --muted: #6b7a83;
+    --accent: #0b7a68; --accent-hover: #09685a; --accent-soft: #e2f3ef; --accent-text: #08695a; --accent-ink: #fff;
+    --good: #15803d; --good-soft: #e5f5ea; --warn: #b45309; --warn-soft: #fdf1e2; --bad: #c62828; --bad-soft: #fdeceb; --info: #1d5fbf; --info-soft: #e8f0fc;
+    --shadow: 0 1px 2px rgba(15,26,31,.04), 0 6px 20px rgba(15,26,31,.06);
+    --radius: 12px; --radius-lg: 16px;
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0b1013; --surface: #121a1e; --surface-2: #172126; --surface-3: #1f2b31; --line: #223038; --line-strong: #2e3f48;
+      --text: #e8eef1; --text-2: #b9c5cb; --muted: #8495a0;
+      --accent: #22b39a; --accent-hover: #2cc6ab; --accent-soft: rgba(34,179,154,.13); --accent-text: #4fd1b9; --accent-ink: #04211b;
+      --good: #3fcf7f; --good-soft: rgba(63,207,127,.12); --warn: #f2b154; --warn-soft: rgba(242,177,84,.12); --bad: #ff7b72; --bad-soft: rgba(255,123,114,.12); --info: #79a8ff; --info-soft: rgba(121,168,255,.12);
+      --shadow: 0 1px 0 rgba(255,255,255,.02);
+      color-scheme: dark;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
+  h1, h2, h3, p { margin: 0; }
+  h1 { font-size: 22px; font-weight: 650; letter-spacing: -.01em; }
+  h2 { font-size: 16px; font-weight: 650; }
+  h3 { font-size: 14px; font-weight: 650; }
+  button, input, select { font: inherit; color: inherit; }
+  [hidden] { display: none !important; }
+  svg.i { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+
+  /* Buttons and fields */
+  .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 38px; padding: 0 16px; border-radius: 10px; border: 1px solid var(--accent); background: var(--accent); color: var(--accent-ink); font-weight: 600; cursor: pointer; white-space: nowrap; transition: background .15s, border-color .15s, transform .05s; }
+  .btn:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+  .btn:active { transform: translateY(1px); }
+  .btn.ghost { background: var(--surface); color: var(--text); border-color: var(--line-strong); }
+  .btn.ghost:hover { background: var(--surface-2); }
+  .btn.quiet { background: transparent; border-color: transparent; color: var(--text-2); }
+  .btn.quiet:hover { background: var(--surface-2); }
+  .btn.danger { background: var(--surface); color: var(--bad); border-color: color-mix(in srgb, var(--bad) 35%, var(--line)); }
+  .btn.danger:hover { background: var(--bad-soft); }
+  .btn.small { height: 32px; padding: 0 12px; font-size: 13px; border-radius: 8px; }
+  .btn:disabled { opacity: .5; cursor: default; }
+  .btn svg.i { width: 16px; height: 16px; }
+  input[type=text], input:not([type]), select { width: 100%; height: 40px; padding: 0 12px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--surface); outline: none; transition: border-color .15s, box-shadow .15s; }
+  input[type=text]:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  label.field { display: grid; gap: 6px; font-weight: 600; font-size: 13px; color: var(--text-2); }
+  label.field small { font-weight: 400; color: var(--muted); }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .row > .grow { flex: 1 1 220px; }
+  .stack { display: grid; gap: 14px; }
+  .muted { color: var(--muted); }
+  .small { font-size: 12.5px; }
+  .err { color: var(--bad); font-size: 13px; min-height: 0; }
+  .err:empty { display: none; }
+  .notice { display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; border-radius: 10px; font-size: 13.5px; background: var(--surface-2); color: var(--text-2); }
+  .notice.warn { background: var(--warn-soft); color: var(--warn); }
+  .notice.info { background: var(--info-soft); color: var(--info); }
+  .notice.good { background: var(--good-soft); color: var(--good); }
+  .notice.bad { background: var(--bad-soft); color: var(--bad); }
+  .pill { display: inline-flex; align-items: center; gap: 7px; height: 26px; padding: 0 11px; border-radius: 999px; font-size: 12.5px; font-weight: 600; background: var(--surface-2); color: var(--text-2); white-space: nowrap; }
+  .pill::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+  .pill.good { background: var(--good-soft); color: var(--good); }
+  .pill.good::before { box-shadow: 0 0 0 3px color-mix(in srgb, var(--good) 22%, transparent); }
+  .pill.warn { background: var(--warn-soft); color: var(--warn); }
+  .pill.bad { background: var(--bad-soft); color: var(--bad); }
+  .pill.work { background: var(--info-soft); color: var(--info); }
+  .pill.work::before { animation: blink 1.2s ease-in-out infinite; }
+  @keyframes blink { 50% { opacity: .25; } }
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-lg); box-shadow: var(--shadow); }
+  .card-pad { padding: 20px; }
+  .card-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 16px 20px; border-bottom: 1px solid var(--line); }
+  .card-body { padding: 18px 20px; }
+  .seg { display: inline-flex; padding: 3px; gap: 2px; border-radius: 10px; background: var(--surface-2); border: 1px solid var(--line); }
+  .seg button { border: 0; background: transparent; padding: 5px 12px; border-radius: 7px; font-size: 13px; font-weight: 600; color: var(--muted); cursor: pointer; }
+  .seg button[aria-selected=true] { background: var(--surface); color: var(--text); box-shadow: 0 1px 2px rgba(0,0,0,.08), 0 0 0 1px var(--line); }
+  .switch { display: flex; align-items: center; justify-content: space-between; gap: 16px; cursor: pointer; }
+  .switch input { appearance: none; width: 44px; height: 26px; border-radius: 999px; background: var(--surface-3); position: relative; cursor: pointer; flex: none; transition: background .2s; margin: 0; }
+  .switch input::after { content: ""; position: absolute; top: 3px; left: 3px; width: 20px; height: 20px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.25); transition: transform .2s; }
+  .switch input:checked { background: var(--accent); }
+  .switch input:checked::after { transform: translateX(18px); }
+  .switch b { display: block; font-size: 14px; }
+  .switch small { display: block; color: var(--muted); font-size: 12.5px; font-weight: 400; }
+
+  /* Setup */
+  .setup { min-height: 100%; display: grid; place-items: center; padding: 32px 20px; background: radial-gradient(900px 500px at 85% -10%, var(--accent-soft), transparent 70%), var(--bg); }
+  .setup-card { width: min(640px, 100%); padding: 32px; }
+  .brand { display: flex; align-items: center; gap: 12px; }
+  .brand-mark { width: 38px; height: 38px; border-radius: 11px; display: grid; place-items: center; background: linear-gradient(135deg, #0e8f79, #0b6a5b); color: #fff; box-shadow: 0 6px 16px rgba(11,122,104,.3); }
+  .brand-mark svg.i { width: 20px; height: 20px; }
+  .brand-name { font-weight: 750; letter-spacing: .06em; font-size: 15px; }
+  .brand-name span { color: var(--accent-text); }
+  .brand-sub { font-size: 12px; color: var(--muted); }
+  .steps { display: flex; gap: 8px; margin: 22px 0 18px; }
+  .steps span { flex: 1; height: 4px; border-radius: 4px; background: var(--surface-3); }
+  .steps span.on { background: var(--accent); }
+  .ways { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; margin: 18px 0; }
+  .way { text-align: left; display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; padding: 14px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); cursor: pointer; transition: border-color .15s, box-shadow .15s, background .15s; }
+  .way:hover { border-color: var(--line-strong); background: var(--surface-2); }
+  .way[aria-pressed=true] { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); background: var(--surface); }
+  .way .ic { grid-row: span 2; width: 34px; height: 34px; border-radius: 9px; display: grid; place-items: center; background: var(--accent-soft); color: var(--accent-text); }
+  .way b { font-size: 14px; }
+  .way small { color: var(--muted); font-size: 12.5px; line-height: 1.4; }
+  .code-big { font-size: 26px; font-weight: 700; letter-spacing: .12em; font-variant-numeric: tabular-nums; color: var(--accent-text); }
+
+  /* App shell */
+  .app { display: grid; grid-template-columns: 228px 1fr; height: 100%; }
+  .side { background: var(--surface); border-right: 1px solid var(--line); display: flex; flex-direction: column; padding: 18px 12px; gap: 18px; }
+  .side .brand { padding: 0 8px; }
+  .nav { display: grid; gap: 2px; }
+  .nav button { display: flex; align-items: center; gap: 11px; height: 40px; padding: 0 12px; border: 0; border-radius: 10px; background: transparent; color: var(--text-2); font-weight: 600; cursor: pointer; text-align: left; }
+  .nav button:hover { background: var(--surface-2); color: var(--text); }
+  .nav button[aria-current=true] { background: var(--accent-soft); color: var(--accent-text); }
+  .nav .dot { margin-left: auto; width: 8px; height: 8px; border-radius: 50%; background: #ff4d5e; box-shadow: 0 0 0 3px rgba(255,77,94,.2); animation: blink 1.2s infinite; }
+  .side-foot { margin-top: auto; display: grid; gap: 8px; padding: 12px; border-radius: 12px; background: var(--surface-2); font-size: 12.5px; }
+  .side-foot .who { font-weight: 650; font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  main { overflow: auto; }
+  .main-in { max-width: 1040px; margin: 0 auto; padding: 24px 28px 48px; display: grid; gap: 18px; }
+  .top { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; }
+  .top p { color: var(--muted); margin-top: 2px; }
+  .banner { display: flex; align-items: center; gap: 12px; padding: 12px 16px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); }
+  .banner b { display: block; }
+  .banner.offline { border-color: color-mix(in srgb, var(--bad) 30%, var(--line)); background: var(--bad-soft); }
+  .banner.update { border-color: color-mix(in srgb, var(--accent) 35%, var(--line)); background: var(--accent-soft); }
+  .banner .grow { flex: 1; }
+  .progress { height: 6px; border-radius: 6px; background: var(--surface-3); overflow: hidden; }
+  .progress > div { height: 100%; background: var(--accent); border-radius: 6px; transition: width .3s; }
+
+  /* Overview */
+  .hero { display: grid; grid-template-columns: 1.15fr 1fr; gap: 16px; }
+  .rank-card { position: relative; overflow: hidden; padding: 22px 24px; border-radius: var(--radius-lg); color: #eafaf6;
+    background: radial-gradient(420px 260px at 110% -20%, rgba(63,213,184,.55), transparent 70%), radial-gradient(380px 260px at -20% 130%, rgba(46,120,200,.45), transparent 70%), linear-gradient(135deg, #0a3b37, #0b2530); box-shadow: 0 10px 30px rgba(8,60,52,.25); }
+  .rank-card .label { font-size: 12.5px; letter-spacing: .08em; text-transform: uppercase; opacity: .75; font-weight: 700; }
+  .rank-card .rank { display: flex; align-items: baseline; gap: 10px; margin-top: 8px; }
+  .rank-card .rank b { font-size: 64px; line-height: 1; font-weight: 750; letter-spacing: -.04em; }
+  .rank-card .rank span { font-size: 15px; opacity: .85; }
+  .rank-card .motto { margin-top: 12px; font-size: 14.5px; opacity: .92; max-width: 380px; }
+  .rank-card .meter { margin-top: 16px; height: 6px; border-radius: 6px; background: rgba(255,255,255,.16); overflow: hidden; }
+  .rank-card .meter div { height: 100%; border-radius: 6px; background: linear-gradient(90deg, #3fd5b8, #9bf0de); }
+  .rank-card .meter-l { display: flex; justify-content: space-between; font-size: 12px; opacity: .75; margin-top: 6px; }
+  .tiles { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; }
+  .tile { padding: 16px 18px; display: grid; gap: 2px; }
+  .tile span { font-size: 12.5px; color: var(--muted); font-weight: 600; }
+  .tile b { font-size: 28px; font-weight: 700; letter-spacing: -.02em; font-variant-numeric: tabular-nums; line-height: 1.2; }
+  .tile small { color: var(--muted); font-size: 12px; }
+  .tile.good b { color: var(--good); }
+  .tile.bad b { color: var(--bad); }
+  .grid2 { display: grid; grid-template-columns: 1fr 1.4fr; gap: 16px; align-items: start; }
+  .rings { display: flex; justify-content: space-around; gap: 8px; padding: 6px 0 2px; }
+  .ring { position: relative; width: 108px; text-align: center; }
+  .ring svg { width: 92px; height: 92px; transform: rotate(-90deg); }
+  .ring circle { fill: none; stroke-width: 8; }
+  .ring .track { stroke: var(--surface-3); }
+  .ring .fill { stroke: var(--accent); stroke-linecap: round; transition: stroke-dasharray .6s ease; }
+  .ring .n { position: absolute; top: 28px; left: 0; right: 0; font-size: 24px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .ring .l { font-size: 12.5px; color: var(--muted); font-weight: 600; margin-top: 2px; }
+  .bars { display: grid; grid-template-columns: repeat(30, 1fr); gap: 2px; align-items: end; height: 150px; border-bottom: 1px solid var(--line-strong); }
+  .bar-col { height: 100%; display: flex; align-items: flex-end; position: relative; cursor: default; }
+  .bar-col:hover { background: color-mix(in srgb, var(--accent) 8%, transparent); border-radius: 4px 4px 0 0; }
+  .bar { width: 100%; background: var(--accent); border-radius: 4px 4px 0 0; min-height: 0; transition: height .4s ease; }
+  .bar-x { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); margin-top: 6px; }
+  .tip-box { position: fixed; z-index: 50; pointer-events: none; padding: 6px 10px; border-radius: 8px; background: var(--text); color: var(--surface); font-size: 12.5px; display: none; white-space: nowrap; }
+  .advice { padding: 14px 16px; border-radius: 12px; background: var(--accent-soft); color: var(--text-2); display: grid; gap: 4px; }
+  .advice b { color: var(--accent-text); font-size: 12.5px; }
+  .live { display: flex; align-items: center; gap: 14px; padding: 14px 18px; }
+  .live .grow { flex: 1; min-width: 0; }
+  .live .file { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .live .num { text-align: center; padding-left: 16px; border-left: 1px solid var(--line); }
+  .live .num b { display: block; font-size: 20px; font-variant-numeric: tabular-nums; }
+  .live .num span { font-size: 12px; color: var(--muted); }
+
+  /* Lists */
+  .list { display: grid; }
+  .list .item { display: flex; align-items: center; gap: 12px; padding: 11px 20px; border-top: 1px solid var(--line); }
+  .list .item:first-child { border-top: 0; }
+  .list .item .grow { flex: 1; min-width: 0; }
+  .list .item .t { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ic-round { width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; flex: none; }
+  .ic-round.good { background: var(--good-soft); color: var(--good); }
+  .ic-round.bad { background: var(--bad-soft); color: var(--bad); }
+  .ic-round.plain { background: var(--surface-2); color: var(--muted); }
+  .ic-round svg.i { width: 16px; height: 16px; }
+  details.log summary { cursor: pointer; padding: 16px 20px; font-weight: 650; list-style: none; display: flex; justify-content: space-between; }
+  details.log pre { margin: 0; padding: 14px 20px 18px; border-top: 1px solid var(--line); font: 12px/1.55 ui-monospace, Consolas, monospace; white-space: pre-wrap; word-break: break-word; max-height: 300px; overflow: auto; color: var(--muted); }
+  .empty { padding: 28px 20px; text-align: center; color: var(--muted); }
+
+  /* Recorder */
+  .island-demo { height: 132px; border-radius: 14px; position: relative; overflow: hidden; display: grid; place-items: start center; padding-top: 18px;
+    background: radial-gradient(400px 200px at 20% 0%, rgba(63,213,184,.45), transparent 70%), radial-gradient(400px 200px at 90% 120%, rgba(120,90,255,.35), transparent 70%), linear-gradient(135deg, #0d1f2a, #1b2c3b); }
+  .island-demo .pillx { display: flex; align-items: center; gap: 10px; height: 40px; padding: 0 18px; border-radius: 20px; color: #fff; font-weight: 600; font-size: 13.5px;
+    background: linear-gradient(180deg, rgba(40,44,52,.88), rgba(12,14,19,.93)); border: 1px solid rgba(255,255,255,.28); box-shadow: 0 6px 22px rgba(0,0,0,.45), inset 0 1px 0 rgba(255,255,255,.22); transition: all .5s cubic-bezier(.34,1.56,.64,1); }
+  .island-demo .pillx.rec { padding: 0 22px; box-shadow: 0 0 0 3px rgba(255,77,94,.35), 0 0 26px rgba(255,77,94,.45), 0 6px 22px rgba(0,0,0,.45); }
+  .island-demo .rd { width: 10px; height: 10px; border-radius: 50%; background: #ff4d5e; box-shadow: 0 0 10px #ff4d5e; animation: blink 1.2s infinite; }
+  .island-demo .wv { display: flex; gap: 3px; align-items: center; height: 20px; }
+  .island-demo .wv i { width: 3px; border-radius: 2px; background: linear-gradient(#ff8a96, #ff4d5e); animation: wave 1s ease-in-out infinite; }
+  @keyframes wave { 0%, 100% { height: 4px; } 50% { height: 18px; } }
+  .island-demo .cap { position: absolute; bottom: 12px; left: 0; right: 0; text-align: center; color: rgba(255,255,255,.7); font-size: 12.5px; }
+
+  /* Wallpaper */
+  .themes { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 10px; }
+  .theme { border: 1px solid var(--line); border-radius: 12px; padding: 8px; background: var(--surface); cursor: pointer; text-align: left; display: grid; gap: 6px; }
+  .theme[aria-pressed=true] { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  .theme .sw { height: 52px; border-radius: 8px; }
+  .theme span { font-size: 12.5px; font-weight: 600; }
+  .preview { position: relative; aspect-ratio: 16 / 9; border-radius: 12px; overflow: hidden; border: 1px solid var(--line); background: #000; }
+  .preview iframe { position: absolute; top: 0; left: 0; width: 1920px; height: 1080px; border: 0; transform-origin: 0 0; pointer-events: none; }
+
+  @media (max-width: 860px) {
+    .app { grid-template-columns: 76px 1fr; }
+    .side .brand > div, .nav button span, .side-foot { display: none; }
+    .nav button { justify-content: center; padding: 0; }
+    .hero, .grid2 { grid-template-columns: 1fr; }
+    .ways { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<div class="tip-box" id="tip"></div>
+
+<!-- ============ Setup: connect this computer, then choose the folder ============ -->
+<div class="setup" id="setup" hidden>
+  <div class="card setup-card">
+    <div class="brand">
+      <div class="brand-mark" data-icon="wave"></div>
+      <div><div class="brand-name">TEAM<span>CRIBER</span> Bridge</div><div class="brand-sub" id="setupVersion"></div></div>
+    </div>
+    <div class="steps"><span class="on"></span><span id="step2bar"></span></div>
+
+    <div id="connectStep">
+      <h1>Connect this computer</h1>
+      <p class="muted" style="margin-top:4px">Your recordings will be transcribed automatically and counted on your company's dashboard.</p>
+      <div class="notice bad" id="removedNote" style="margin-top:14px" hidden><span data-icon="alert"></span><span>This computer was disconnected from the website (it was removed, or another computer took its place). Connect it again below.</span></div>
+      <div class="ways">
+        <button class="way" data-way="join" aria-pressed="true"><span class="ic" data-icon="building"></span><b>Join my company</b><small>Use the company code from your manager</small></button>
+        <button class="way" data-way="replace"><span class="ic" data-icon="swap"></span><b>Replace a computer</b><small>Take the place of a computer already on the website</small></button>
+        <button class="way" data-way="code"><span class="ic" data-icon="key"></span><b>Pairing code</b><small>Type a one-time code from the website</small></button>
+        <button class="way" data-way="google"><span class="ic" data-icon="user"></span><b>Personal account</b><small>Sign in with Google, for your own History</small></button>
+      </div>
+
+      <div class="stack" data-panel="join">
+        <label class="field">Company code<input type="text" id="joinPin" placeholder="Ask your manager" maxlength="40" autocomplete="off"></label>
+        <label class="field">Name for this computer <small>How it appears on the dashboard, for example your name. You can change it later.</small><input type="text" id="joinName" maxlength="60" autocomplete="off"></label>
+        <div class="row"><button class="btn" id="joinBtn">Connect</button><span class="muted small" id="joinTeam"></span></div>
+        <div class="err" id="joinErr"></div>
+      </div>
+
+      <div class="stack" data-panel="replace" hidden>
+        <div class="row"><input type="text" class="grow" id="pin" placeholder="Company code" maxlength="40" autocomplete="off"><button class="btn ghost" id="listBtn">Show computers</button></div>
+        <div class="stack" id="pickBox" hidden>
+          <label class="field">This computer replaces<select id="pick"></select></label>
+          <div class="notice warn"><span data-icon="alert"></span><span>Only one computer can use a name. The computer that used it before stops sending files.</span></div>
+          <div><button class="btn" id="linkBtn">Replace and connect</button></div>
+        </div>
+        <div class="err" id="linkErr"></div>
+      </div>
+
+      <div class="stack" data-panel="code" hidden>
+        <p class="muted">A manager opens <b>Automation</b> on the website, types a name for this computer and presses <b>Get pairing code</b>.</p>
+        <div class="row"><input type="text" class="grow" id="code" placeholder="ABCD-EFGH" maxlength="12" autocomplete="off"><button class="btn" id="pairBtn">Connect</button></div>
+        <div class="err" id="pairErr"></div>
+      </div>
+
+      <div class="stack" data-panel="google" hidden>
+        <p class="muted">Transcripts go to <b>your own History</b> on the website, not to a company. The website opens in your browser: sign in and press <b>Allow this computer</b>.</p>
+        <div><button class="btn" id="googleBtn">Sign in with Google</button></div>
+        <div class="notice info" id="googleWait" hidden><span data-icon="info"></span><span>Check that the website shows this code, then allow it: <b id="googleCode" class="code-big" style="font-size:18px"></b><br><span class="small">Browser did not open? Go to <span id="googleLink"></span></span></span></div>
+        <div class="err" id="googleErr"></div>
+      </div>
+    </div>
+
+    <div id="folderStep" hidden>
+      <h1>Choose the recordings folder</h1>
+      <p class="muted" style="margin-top:4px">Every new audio or video file in this folder (and its subfolders) is transcribed right away.</p>
+      <div class="stack" style="margin-top:18px">
+        <div class="row"><input type="text" class="grow" id="setupFolder" placeholder="D:\Recordings"><button class="btn ghost" data-browse="setupFolder"><span data-icon="folder"></span>Browse</button></div>
+        <label class="switch"><span><b>Also transcribe the files already in the folder</b><small>Off: only files that arrive from now on</small></span><input type="checkbox" id="setupExisting"></label>
+        <div><button class="btn" id="setupFolderBtn">Start</button></div>
+        <div class="err" id="setupFolderErr"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ============ The app ============ -->
+<div class="app" id="app" hidden>
+  <aside class="side">
+    <div class="brand">
+      <div class="brand-mark" data-icon="wave"></div>
+      <div><div class="brand-name">TEAM<span>CRIBER</span></div><div class="brand-sub">Bridge</div></div>
+    </div>
+    <nav class="nav" id="nav">
+      <button data-view="overview" aria-current="true"><span data-icon="home"></span><span>Overview</span></button>
+      <button data-view="activity"><span data-icon="list"></span><span>Activity</span></button>
+      <button data-view="recorder"><span data-icon="mic"></span><span>Mic recorder</span><i class="dot" id="navRec" hidden></i></button>
+      <button data-view="wallpaper"><span data-icon="image"></span><span>Wallpaper</span></button>
+      <button data-view="settings"><span data-icon="settings"></span><span>Settings</span></button>
+    </nav>
+    <div class="side-foot">
+      <div class="who" id="sideName"></div>
+      <div class="muted" id="sideTeam"></div>
+      <div id="sideConn"></div>
+      <div class="muted small" id="sideVersion"></div>
+    </div>
+  </aside>
+
+  <main>
+    <div class="main-in">
+      <div class="banner offline" id="offlineBanner" hidden><span data-icon="wifi-off" style="color:var(--bad)"></span><div class="grow"><b style="color:var(--bad)">Offline</b><span class="small" style="color:var(--text-2)">No internet right now. New files wait on this computer and are sent automatically when the internet is back. Nothing is lost.</span></div></div>
+      <div class="banner update" id="updateBanner" hidden><span data-icon="download" style="color:var(--accent-text)"></span><div class="grow"><b id="updTitle"></b><span class="small muted" id="updSub"></span><div class="progress" id="updProg" style="margin-top:8px" hidden><div></div></div></div><button class="btn small" id="updBtn" hidden>Update now</button></div>
+
+      <!-- Overview -->
+      <section class="stack" data-view-panel="overview">
+        <div class="top">
+          <div><h1 id="greeting">Welcome</h1><p id="greetSub"></p></div>
+          <div class="row">
+            <div class="seg" id="periods"><button data-p="today">Today</button><button data-p="7d" aria-selected="true">7 days</button><button data-p="15d">15 days</button><button data-p="30d">30 days</button></div>
+            <button class="btn quiet small" id="refreshMe" title="Refresh numbers"><span data-icon="refresh"></span></button>
+          </div>
+        </div>
+
+        <div class="card live" id="liveCard">
+          <span id="livePill"></span>
+          <div class="grow"><div class="file" id="liveFile"></div><div class="muted small" id="liveSub"></div></div>
+          <div class="num"><b id="liveQueue">0</b><span>waiting</span></div>
+          <div class="num"><b id="liveDone">0</b><span>done here</span></div>
+        </div>
+
+        <div class="hero">
+          <div class="rank-card" id="rankCard">
+            <div class="label" id="rankLabel">Your rank</div>
+            <div class="rank"><b id="rankNum">-</b><span id="rankOf"></span></div>
+            <div class="motto" id="rankMotto"></div>
+            <div class="meter"><div id="rankMeter" style="width:0"></div></div>
+            <div class="meter-l"><span>Rank score</span><span id="rankScore"></span></div>
+          </div>
+          <div class="tiles" id="tiles"></div>
+        </div>
+
+        <div class="grid2">
+          <div class="card">
+            <div class="card-head"><h2>Speaking quality</h2><span class="muted small" id="scoredCount"></span></div>
+            <div class="card-body stack">
+              <div class="rings" id="rings"></div>
+              <div class="advice" id="advice" hidden><b>Tip for you</b><span id="adviceText"></span></div>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h2>Last 30 days</h2><span class="muted small" id="chartNote"></span></div>
+            <div class="card-body"><div class="bars" id="bars"></div><div class="bar-x"><span id="barFrom"></span><span>Today</span></div></div>
+          </div>
+        </div>
+        <p class="muted small" id="meNote"></p>
+      </section>
+
+      <!-- Activity -->
+      <section class="stack" data-view-panel="activity" hidden>
+        <div class="top"><div><h1>Activity</h1><p>What this computer is doing, and the files it finished.</p></div></div>
+        <div class="notice warn" id="problem" hidden><span data-icon="alert"></span><span id="problemText"></span></div>
+        <div class="card">
+          <div class="card-head"><h2>Now</h2><span id="actPill"></span></div>
+          <div class="card-body stack">
+            <div><div style="font-weight:600" id="actFile"></div><div class="muted small" id="actDetail"></div></div>
+            <div class="row muted small"><span data-icon="folder"></span><span id="actFolder"></span></div>
+          </div>
+        </div>
+        <div class="card" id="failedCard" hidden>
+          <div class="card-head"><h2>Files that could not be transcribed</h2><button class="btn ghost small" id="retryBtn"><span data-icon="refresh"></span>Try again</button></div>
+          <div class="list" id="failedList"></div>
+        </div>
+        <div class="card">
+          <div class="card-head"><h2>Recently finished</h2><span class="muted small" id="doneTotal"></span></div>
+          <div class="list" id="doneList"></div>
+        </div>
+        <details class="card log"><summary>Technical log <span class="muted small">for support</span></summary><pre id="log"></pre></details>
+      </section>
+
+      <!-- Recorder -->
+      <section class="stack" data-view-panel="recorder" hidden>
+        <div class="top"><div><h1>Mic recorder</h1><p>A small glass island at the top of your screen records your microphone and the computer's sound.</p></div></div>
+        <div class="notice warn" id="recUnsupported" hidden><span data-icon="alert"></span><span id="recUnsupportedText"></span></div>
+        <div class="card card-pad stack">
+          <div class="island-demo"><div class="pillx" id="demoPill"></div><div class="cap" id="demoCap"></div></div>
+          <label class="switch"><span><b>Show the mic island</b><small>Stays at the top middle of the screen, even when this window is closed</small></span><input type="checkbox" id="recOn"></label>
+          <div class="row" id="recControls" hidden>
+            <button class="btn" id="recToggle"></button>
+            <button class="btn ghost" id="recPause"></button>
+            <span class="muted small" id="recState"></span>
+          </div>
+          <div class="notice good" id="recSaved" hidden><span data-icon="check"></span><span id="recSavedText"></span></div>
+          <div class="err" id="recErr"></div>
+        </div>
+        <div class="card">
+          <div class="card-head"><h2>Clicks</h2></div>
+          <div class="card-body stack">
+            <div class="row" style="align-items:flex-start">
+              <label class="field grow">One click<select id="recSingle"></select></label>
+              <label class="field grow">Double click<select id="recDouble"></select></label>
+            </div>
+            <p class="muted small">Right-click the island for a menu with every action.</p>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-head"><h2>Where recordings are saved</h2></div>
+          <div class="card-body stack">
+            <label class="switch"><span><b>Save in the watched folder</b><small>Recordings are transcribed and scored automatically</small></span><input type="checkbox" id="recUseWatched"></label>
+            <div class="row" id="recFolderRow" hidden><input type="text" class="grow" id="recFolder"><button class="btn ghost" data-browse="recFolder"><span data-icon="folder"></span>Browse</button><button class="btn" id="recFolderSave">Save</button></div>
+            <p class="muted small">Saving to: <b id="recFolderShown"></b></p>
+            <p class="muted small">Files are named "Mic recording" with the date and time, as MP3. Windows shows its microphone icon only while you record.</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- Wallpaper -->
+      <section class="stack" data-view-panel="wallpaper" hidden>
+        <div class="top"><div><h1>Wallpaper</h1><p>Your rank, numbers and scores on the desktop, updated during the day.</p></div></div>
+        <div class="notice warn" id="wpUnsupported" hidden><span data-icon="alert"></span><span>The wallpaper works on Windows only.</span></div>
+        <div class="card card-pad stack">
+          <label class="switch"><span><b>Show my scores on the desktop wallpaper</b><small>Turning it off puts your own wallpaper back</small></span><input type="checkbox" id="wpOn"></label>
+          <div class="row" style="justify-content:space-between">
+            <div class="row"><span class="muted small">Updates per day</span><div class="seg" id="wpTimes"><button data-t="2">2 times</button><button data-t="3">3 times</button></div></div>
+            <div class="row"><span class="muted small" id="wpStatus"></span><button class="btn ghost small" id="wpApply"><span data-icon="refresh"></span>Update now</button></div>
+          </div>
+          <div class="err" id="wpErr"></div>
+        </div>
+        <div class="card card-pad stack">
+          <div class="row" style="justify-content:space-between"><h2>Style</h2><span class="muted small">7 presets. Pick one; the preview shows how it looks.</span></div>
+          <div class="themes" id="themes"></div>
+          <div class="preview" id="preview"><iframe id="previewFrame" title="Wallpaper preview" tabindex="-1"></iframe></div>
+        </div>
+      </section>
+
+      <!-- Settings -->
+      <section class="stack" data-view-panel="settings" hidden>
+        <div class="top"><div><h1>Settings</h1><p>This computer, its folder and updates.</p></div></div>
+        <div class="card">
+          <div class="card-head"><h2>This computer</h2></div>
+          <div class="card-body stack">
+            <label class="field">Computer name <small>Shown on the company dashboard and the leaderboard</small>
+              <div class="row"><input type="text" class="grow" id="nameInput" maxlength="60"><button class="btn" id="nameSave">Save name</button></div></label>
+            <div class="err" id="nameErr"></div>
+            <div class="muted small" id="accountLine"></div>
+            <div id="teamPrefs" hidden><label class="switch"><span><b>Also add transcripts to the company Google Sheet</b><small>Off: only the website keeps them</small></span><input type="checkbox" id="sheetOn"></label></div>
+            <div id="personalPrefs" class="row" hidden><label class="field grow">Output style<select id="modeSel"></select></label><label class="field grow">Language<select id="langSel"></select></label></div>
+            <div class="err" id="prefsErr"></div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-head"><h2>Recordings folder</h2></div>
+          <div class="card-body stack">
+            <div class="row"><input type="text" class="grow" id="folder" placeholder="D:\Recordings"><button class="btn ghost" data-browse="folder"><span data-icon="folder"></span>Browse</button></div>
+            <label class="switch"><span><b>Also transcribe the files already in the folder</b><small>Off: only files that arrive after you save</small></span><input type="checkbox" id="existing"></label>
+            <div><button class="btn" id="folderBtn">Save folder</button></div>
+            <div class="err" id="folderErr"></div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-head"><h2>Updates and start-up</h2><span class="muted small" id="verLine"></span></div>
+          <div class="card-body stack">
+            <label class="switch"><span><b>Install updates automatically</b><small>Waits until no file is being transcribed and nothing is recording</small></span><input type="checkbox" id="autoUpd"></label>
+            <div class="row"><button class="btn ghost small" id="checkUpd"><span data-icon="refresh"></span>Check for updates</button><span class="muted small" id="updState"></span></div>
+            <div class="notice"><span data-icon="power"></span><span>The Bridge starts by itself when Windows starts and runs in the system tray (next to the clock). Closing this window does not stop it.</span></div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-head"><h2>Disconnect</h2></div>
+          <div class="card-body row" style="justify-content:space-between">
+            <span class="muted small" style="max-width:560px">Disconnect this computer to connect it to another company, computer or account. The folder and the list of finished files are kept.</span>
+            <button class="btn danger" id="resetBtn">Disconnect this computer</button>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+</div>
+
+<script>
+const ICONS = {
+  wave: '<path d="M4 10v4"/><path d="M8 7v10"/><path d="M12 4v16"/><path d="M16 8v8"/><path d="M20 11v2"/>',
+  home: '<path d="M3 11 12 4l9 7"/><path d="M5 10v10h14V10"/><path d="M10 20v-6h4v6"/>',
+  list: '<path d="M8 6h13"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M3 6h.01"/><path d="M3 12h.01"/><path d="M3 18h.01"/>',
+  mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/>',
+  image: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="m21 16-5-5-9 9"/>',
+  settings: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3"/><path d="M12 19v3"/><path d="m4.9 4.9 2.1 2.1"/><path d="m17 17 2.1 2.1"/><path d="M2 12h3"/><path d="M19 12h3"/><path d="m4.9 19.1 2.1-2.1"/><path d="m17 7 2.1-2.1"/>',
+  building: '<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M9 7h1"/><path d="M14 7h1"/><path d="M9 11h1"/><path d="M14 11h1"/><path d="M9 15h1"/><path d="M14 15h1"/><path d="M10 21v-3h4v3"/>',
+  swap: '<path d="M7 7h13"/><path d="m16 3 4 4-4 4"/><path d="M17 17H4"/><path d="m8 13-4 4 4 4"/>',
+  key: '<circle cx="8" cy="15" r="4"/><path d="m11 12 9-9"/><path d="m17 6 3 3"/>',
+  user: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
+  alert: '<circle cx="12" cy="12" r="9"/><path d="M12 8v5"/><path d="M12 16h.01"/>',
+  info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><path d="M12 8h.01"/>',
+  folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+  refresh: '<path d="M20 11a8 8 0 0 0-14.9-3.5L3 10"/><path d="M3 4v6h6"/><path d="M4 13a8 8 0 0 0 14.9 3.5L21 14"/><path d="M21 20v-6h-6"/>',
+  download: '<path d="M12 4v11"/><path d="m7 10 5 5 5-5"/><path d="M4 19h16"/>',
+  check: '<path d="m5 12 5 5 9-10"/>',
+  x: '<path d="M6 6l12 12"/><path d="M18 6 6 18"/>',
+  file: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/>',
+  "wifi-off": '<path d="M2 8.8a15 15 0 0 1 4.2-2.6"/><path d="M22 8.8A15 15 0 0 0 10.7 5"/><path d="M5 12.5a10 10 0 0 1 3-1.9"/><path d="M19 12.5a10 10 0 0 0-3.4-2"/><path d="M8.5 16a5 5 0 0 1 7 0"/><path d="M12 20h.01"/><path d="m3 3 18 18"/>',
+  power: '<path d="M12 3v9"/><path d="M6.3 7.3a8 8 0 1 0 11.4 0"/>',
+  trophy: '<path d="M8 4h8v5a4 4 0 0 1-8 0z"/><path d="M8 6H5a3 3 0 0 0 3 4"/><path d="M16 6h3a3 3 0 0 1-3 4"/><path d="M12 13v4"/><path d="M8 20h8"/>',
+  pause: '<rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/>',
+  stop: '<rect x="6" y="6" width="12" height="12" rx="2"/>',
+  play: '<path d="M7 5v14l12-7z"/>',
+};
+const svg = (name) => '<svg class="i" viewBox="0 0 24 24" aria-hidden="true">' + (ICONS[name] || "") + "</svg>";
+document.querySelectorAll("[data-icon]").forEach((el) => el.insertAdjacentHTML("afterbegin", svg(el.dataset.icon)));
+
+const $ = (id) => document.getElementById(id);
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+const num = (n) => Number(n || 0).toLocaleString("en-US");
+const mins = (m) => (m >= 120 ? (m / 60).toFixed(m >= 600 ? 0 : 1) + " h" : num(m) + " min");
+const ago = (ms) => { if (!ms) return "never"; const s = Math.max(0, Math.round((Date.now() - ms) / 1000)); return s < 60 ? "just now" : s < 3600 ? Math.round(s / 60) + " min ago" : s < 86400 ? Math.round(s / 3600) + " h ago" : Math.round(s / 86400) + " days ago"; };
+const clock = new Intl.DateTimeFormat("en-US", { weekday: "short", hour: "numeric", minute: "2-digit" });
+const dayFmt = new Intl.DateTimeFormat("en-US", { day: "numeric", month: "short", timeZone: "UTC" });
+
+async function post(path, body) {
+  const r = await fetch(path, { method: "POST", headers: { "content-type": "application/json", "x-bridge": "1" }, body: JSON.stringify(body || {}) });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.error || "Something went wrong. Please try again.");
+  return d;
+}
+/** Runs an action with the button busy, showing an error in the given element. */
+async function act(btn, errId, fn) {
+  if (errId) $(errId).textContent = "";
+  if (btn) btn.disabled = true;
+  try { await fn(); } catch (e) { if (errId) $(errId).textContent = e.message; } finally { if (btn) btn.disabled = false; }
+}
+
+let S = null;
+let view = "overview";
+let period = "7d";
+let editing = new Set();
+const keep = (id) => document.activeElement === $(id) || editing.has(id);
+
+// ---------- Setup ----------
+let way = "join";
+function showWay(w) {
+  way = w;
+  document.querySelectorAll(".way").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.way === w)));
+  document.querySelectorAll("[data-panel]").forEach((p) => (p.hidden = p.dataset.panel !== w));
+}
+document.querySelectorAll(".way").forEach((b) => (b.onclick = () => showWay(b.dataset.way)));
+$("joinBtn").onclick = () => act($("joinBtn"), "joinErr", async () => {
+  if (!$("joinName").value.trim()) throw new Error("Type a name for this computer.");
+  await post("/api/link", { pin: $("joinPin").value, key: "new", name: $("joinName").value });
+  $("joinPin").value = "";
+  await refresh();
+});
+$("listBtn").onclick = () => act($("listBtn"), "linkErr", async () => {
+  try {
+    const { computers, team } = await post("/api/link-list", { pin: $("pin").value });
+    $("pick").innerHTML = computers.map((c) => '<option value="' + esc(c.key) + '">' + esc(c.name) + "</option>").join("");
+    $("pickBox").hidden = !computers.length;
+    if (!computers.length) throw new Error((team ? team + " has" : "Your company has") + " no computer yet. Use Join my company instead.");
+  } catch (e) { $("pickBox").hidden = true; throw e; }
+});
+$("linkBtn").onclick = () => act($("linkBtn"), "linkErr", async () => { await post("/api/link", { pin: $("pin").value, key: $("pick").value }); $("pin").value = ""; $("pickBox").hidden = true; await refresh(); });
+$("pairBtn").onclick = () => act($("pairBtn"), "pairErr", async () => { await post("/api/pair", { code: $("code").value }); $("code").value = ""; await refresh(); });
+let loginTimer = null;
+$("googleBtn").onclick = () => act($("googleBtn"), "googleErr", async () => {
+  clearInterval(loginTimer);
+  const d = await post("/api/login-start");
+  $("googleCode").textContent = d.userCode; $("googleLink").textContent = d.link; $("googleWait").hidden = false;
+  loginTimer = setInterval(async () => {
+    try {
+      const r = await post("/api/login-poll");
+      if (r.state === "done") { clearInterval(loginTimer); $("googleWait").hidden = true; await refresh(); }
+      if (r.state === "none") { clearInterval(loginTimer); $("googleWait").hidden = true; }
+    } catch (e) { clearInterval(loginTimer); $("googleWait").hidden = true; $("googleErr").textContent = e.message; }
+  }, 2000);
+});
+document.querySelectorAll("[data-browse]").forEach((b) => (b.onclick = () => act(b, null, async () => {
+  const d = await post("/api/browse");
+  if (d.folder) { $(b.dataset.browse).value = d.folder; editing.add(b.dataset.browse); }
+  if (d.error) alert(d.error);
+})));
+$("setupFolderBtn").onclick = () => act($("setupFolderBtn"), "setupFolderErr", async () => {
+  await post("/api/folder", { folder: $("setupFolder").value, includeExisting: $("setupExisting").checked });
+  editing.delete("setupFolder");
+  await refresh();
+});
+
+// ---------- Navigation ----------
+function go(v) {
+  view = v;
+  document.querySelectorAll("#nav button").forEach((b) => b.setAttribute("aria-current", String(b.dataset.view === v)));
+  document.querySelectorAll("[data-view-panel]").forEach((p) => (p.hidden = p.dataset.viewPanel !== v));
+  if (v === "wallpaper") loadPreview();
+  if (v === "overview") post("/api/me").catch(() => {});
+  render();
+}
+document.querySelectorAll("#nav button").forEach((b) => (b.onclick = () => go(b.dataset.view)));
+document.querySelectorAll("#periods button").forEach((b) => (b.onclick = () => {
+  period = b.dataset.p;
+  document.querySelectorAll("#periods button").forEach((x) => x.setAttribute("aria-selected", String(x === b)));
+  render();
+}));
+$("refreshMe").onclick = () => act($("refreshMe"), null, async () => { await post("/api/me", { force: true }); await refresh(); });
+
+// ---------- Rendering ----------
+const PHASES = {
+  idle: ["Ready", "good", "Waiting for new recordings"],
+  working: ["Transcribing", "work", ""],
+  "retry-later": ["Will try again soon", "warn", "A file is waiting to be sent again"],
+  "folder-missing": ["Folder not found", "bad", "Is the drive connected?"],
+  "needs-folder": ["Choose a folder", "warn", ""],
+  "needs-setup": ["Not connected", "bad", ""],
+};
+function connPill(s) {
+  if (s.connection === "connected") return '<span class="pill good">Online</span>';
+  if (s.connection === "offline") return '<span class="pill bad" title="Files wait on this computer and are sent when the internet is back">Offline</span>';
+  if (s.connection === "removed") return '<span class="pill bad">Disconnected</span>';
+  return '<span class="pill">Connecting…</span>';
+}
+function greeting() {
+  const h = new Date().getHours();
+  return h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening";
+}
+function motto(rank, size, done) {
+  if (!done) return "No transcriptions in this period yet. Your next call counts.";
+  if (!rank || !size || size < 2) return "Every clear call makes a customer's day. Keep going.";
+  if (rank === 1) return "You are leading the team. Keep it up!";
+  if (rank <= 3) return "Top 3 of the team. The first place is within reach.";
+  if (rank <= Math.ceil(size / 2)) return "In the top half. A few more great calls and you climb higher.";
+  return "Every call is a chance to climb. Speak clearly and listen well.";
+}
+function ring(label, v) {
+  const c = 2 * Math.PI * 38;
+  const val = v === null || v === undefined ? null : Math.max(0, Math.min(100, v));
+  return '<div class="ring" data-tip="' + esc(label + (val === null ? ": no score yet" : ": " + val + " of 100")) + '"><svg viewBox="0 0 92 92"><circle cx="46" cy="46" r="38" class="track"/>' +
+    (val === null ? "" : '<circle cx="46" cy="46" r="38" class="fill" stroke-dasharray="' + ((val / 100) * c).toFixed(1) + " " + c.toFixed(1) + '"/>') +
+    '</svg><div class="n">' + (val === null ? "-" : val) + '</div><div class="l">' + esc(label) + "</div></div>";
+}
+
+function renderOverview(s) {
+  const me = s.me?.data;
+  const name = s.deviceName || me?.name || "";
+  $("greeting").textContent = greeting() + (name ? ", " + name : "");
+  $("greetSub").textContent = [s.kind === "personal" ? "Personal account " + (s.account || "") : (s.team || me?.team || ""), s.folder ? "Watching " + s.folder : ""].filter(Boolean).join(" · ");
+  const [ptext, pcls, psub] = PHASES[s.phase] || PHASES.idle;
+  $("livePill").innerHTML = s.connection === "offline" ? '<span class="pill bad">Offline</span>' : '<span class="pill ' + pcls + '">' + ptext + "</span>";
+  $("liveFile").textContent = s.current || (s.connection === "offline" ? "Files are kept here until the internet is back" : psub || "Waiting for new recordings");
+  $("liveSub").textContent = s.current ? (s.detail || "Starting") : s.lastDone?.[0] ? "Last finished: " + s.lastDone[0].name + " · " + ago(s.lastDone[0].at) : "";
+  $("liveQueue").textContent = num(s.queue);
+  $("liveDone").textContent = num(s.doneCount);
+
+  const p = me?.periods?.find((x) => x.key === period);
+  const t = p?.totals || {};
+  const team = s.kind !== "personal" && p?.teamSize;
+  $("rankCard").hidden = false;
+  if (team) {
+    $("rankLabel").textContent = "Your rank · " + (p.label === "Today" ? "today" : "last " + p.label);
+    $("rankNum").textContent = t.done ? "#" + p.rank : "-";
+    $("rankOf").textContent = "of " + num(p.teamSize) + " computers" + (me.team ? " in " + me.team : "");
+    $("rankMotto").textContent = motto(p.rank, p.teamSize, t.done);
+    $("rankMeter").style.width = (p.rankScore || 0) + "%";
+    $("rankScore").textContent = (p.rankScore ?? 0) + " / 100";
+  } else {
+    $("rankLabel").textContent = p ? (p.label === "Today" ? "Today" : "Last " + p.label) : "Your numbers";
+    $("rankNum").textContent = num(t.done);
+    $("rankOf").textContent = "transcribed";
+    $("rankMotto").textContent = s.kind === "personal" ? "Personal accounts are not ranked. Your transcripts are in your History on the website." : "Numbers appear after the first transcription.";
+    $("rankMeter").style.width = "0";
+    $("rankScore").textContent = "";
+  }
+  $("tiles").innerHTML = [
+    ["Transcribed", num(t.done), num(t.words) + " words", "good"],
+    ["Files sent", num(t.sent), num(t.audio) + " audio · " + num(t.video) + " video", ""],
+    ["Audio length", mins(t.minutes || 0), t.recorded ? num(t.recorded) + " from the mic recorder" : "of transcribed files", ""],
+    ["Failed", num(t.failed), "no audio or broken file", t.failed ? "bad" : ""],
+  ].map(([l, v, sub, cls]) => '<div class="card tile ' + cls + '"><span>' + l + "</span><b>" + v + "</b><small>" + esc(sub) + "</small></div>").join("");
+  $("rings").innerHTML = ring("Fluency", t.fluency) + ring("Proficiency", t.proficiency) + ring("Professional", t.professionalism);
+  $("scoredCount").textContent = t.scored ? num(t.scored) + " calls scored" : "Scores appear a few minutes after a call is transcribed";
+  const note = me?.notes?.[0]?.note;
+  $("advice").hidden = !note;
+  $("adviceText").textContent = note || "";
+
+  const daily = me?.daily || [];
+  const max = Math.max(1, ...daily.map((d) => d.done));
+  $("bars").innerHTML = daily.map((d) => '<div class="bar-col" data-tip="' + esc(dayFmt.format(new Date(d.day + "T00:00:00Z")) + ": " + d.done + " transcribed, " + mins(d.minutes) + (d.overall !== null && d.overall !== undefined ? ", score " + d.overall : "")) + '"><div class="bar" style="height:' + (d.done ? Math.max(3, (d.done / max) * 100) : 0) + '%"></div></div>').join("");
+  $("barFrom").textContent = daily[0] ? dayFmt.format(new Date(daily[0].day + "T00:00:00Z")) : "";
+  $("chartNote").textContent = num(daily.reduce((a, d) => a + d.done, 0)) + " transcribed";
+  $("meNote").textContent = !me ? (s.me?.error === "offline" ? "Your numbers will appear when the computer is online." : "Loading your numbers…")
+    : (s.me.error === "offline" ? "Offline: showing the numbers from " + ago(s.me.fetchedAt) + "." : "Numbers updated " + ago(s.me.fetchedAt) + ".");
+}
+
+function renderActivity(s) {
+  const [ptext, pcls, psub] = PHASES[s.phase] || PHASES.idle;
+  $("actPill").innerHTML = s.connection === "offline" ? '<span class="pill bad">Offline</span>' : '<span class="pill ' + pcls + '">' + ptext + "</span>";
+  $("actFile").textContent = s.current || (s.queue ? num(s.queue) + " file(s) waiting" : "Nothing to do right now");
+  $("actDetail").textContent = s.current ? (s.detail || "") : s.connection === "offline" ? "Waiting files are sent automatically when the internet is back." : psub;
+  $("actFolder").textContent = s.folder || "No folder chosen";
+  // Real problems only: being offline is shown as Offline, never as an error.
+  const problem = s.connection === "offline" ? "" : s.lastError || "";
+  $("problem").hidden = !problem;
+  $("problemText").textContent = problem;
+  $("failedCard").hidden = !s.failed.length;
+  $("failedList").innerHTML = s.failed.map((f) => '<div class="item"><span class="ic-round bad">' + svg("x") + '</span><div class="grow"><div class="t">' + esc(f.file.split(/[\\/]/).pop()) + '</div><div class="muted small">' + esc(f.error || "") + "</div></div></div>").join("");
+  $("doneTotal").textContent = num(s.doneCount) + " in total on this computer";
+  $("doneList").innerHTML = s.lastDone.length
+    ? s.lastDone.map((f) => '<div class="item"><span class="ic-round ' + (f.skipped ? "plain" : "good") + '">' + svg(f.skipped ? "file" : "check") + '</span><div class="grow"><div class="t">' + esc(f.name) + '</div><div class="muted small">' + (f.skipped ? "Already on the website" : "Transcribed") + " · " + ago(f.at) + "</div></div></div>").join("")
+    : '<div class="empty">Files finished since the Bridge started appear here.</div>';
+  if (!$("log").matches(":hover")) $("log").textContent = s.log.join("\n");
+}
+
+const ACTION_DEFAULTS = { toggle: "Start or stop recording", pause: "Pause or resume", open: "Open the Bridge window", none: "Do nothing" };
+function renderRecorder(s) {
+  const r = s.recorder;
+  if (!r) return;
+  $("recUnsupported").hidden = r.supported;
+  $("recUnsupportedText").textContent = s.platform !== "win32" ? "The mic recorder works on Windows only." : "The recorder program is missing. Update the Bridge app.";
+  if (!keep("recOn")) $("recOn").checked = r.enabled;
+  $("recOn").disabled = !r.supported && !r.enabled;
+  const rec = r.recording;
+  $("demoPill").className = "pillx" + (rec === "recording" ? " rec" : "");
+  const t = Math.floor(r.elapsed || 0);
+  const time = String(Math.floor(t / 60)).padStart(2, "0") + ":" + String(t % 60).padStart(2, "0");
+  $("demoPill").innerHTML = rec === "recording" ? '<span class="rd"></span>' + time + '<span class="wv">' + [5, 9, 14, 9, 5, 12, 7].map((h, i) => '<i style="animation-delay:' + i * 0.12 + 's"></i>').join("") + "</span>"
+    : rec === "paused" ? svg("pause") + "Paused " + time : svg("mic") + "Record";
+  $("demoCap").textContent = !r.enabled ? "Turn it on to show the island on your screen" : rec === "recording" ? "Recording your mic and the computer's sound" : rec === "paused" ? "Paused" : "Click the island to start";
+  $("navRec").hidden = rec !== "recording";
+  $("recControls").hidden = !r.enabled || !r.running;
+  $("recToggle").innerHTML = rec === "idle" ? svg("mic") + "Start recording" : svg("stop") + "Stop and save";
+  $("recPause").innerHTML = rec === "paused" ? svg("play") + "Resume" : svg("pause") + "Pause";
+  $("recPause").hidden = rec === "idle";
+  $("recState").textContent = r.saving ? "Saving the recording…" : rec === "idle" ? "" : (rec === "paused" ? "Paused at " : "Recording ") + time;
+  $("recSaved").hidden = !r.lastSaved;
+  if (r.lastSaved) $("recSavedText").textContent = "Saved " + ago(r.lastSaved.at) + ": " + r.lastSaved.file;
+  if (r.error) $("recErr").textContent = r.error;
+  const opts = Object.entries(r.actions || ACTION_DEFAULTS);
+  if (!keep("recSingle")) { $("recSingle").innerHTML = opts.map(([k, l]) => '<option value="' + k + '">' + esc(l) + "</option>").join(""); $("recSingle").value = r.single; }
+  if (!keep("recDouble")) { $("recDouble").innerHTML = opts.map(([k, l]) => '<option value="' + k + '">' + esc(l) + "</option>").join(""); $("recDouble").value = r.double; }
+  if (!keep("recUseWatched")) $("recUseWatched").checked = !r.customFolder;
+  $("recFolderRow").hidden = !r.customFolder && $("recUseWatched").checked;
+  if (!keep("recFolder") && !$("recFolder").value) $("recFolder").value = r.customFolder ? r.folder : "";
+  $("recFolderShown").textContent = r.folder;
+}
+async function recUpdate(patch) {
+  $("recErr").textContent = "";
+  try { await post("/api/recorder", patch); } catch (e) { $("recErr").textContent = e.message; }
+  editing.clear();
+  await refresh();
+}
+$("recOn").onchange = () => recUpdate({ enabled: $("recOn").checked });
+$("recSingle").onchange = () => recUpdate({ single: $("recSingle").value });
+$("recDouble").onchange = () => recUpdate({ double: $("recDouble").value });
+$("recUseWatched").onchange = () => { if ($("recUseWatched").checked) recUpdate({ folder: "" }); else { $("recFolderRow").hidden = false; editing.add("recUseWatched"); } };
+$("recFolderSave").onclick = () => recUpdate({ folder: $("recFolder").value });
+$("recToggle").onclick = () => act($("recToggle"), "recErr", async () => { await post("/api/recorder/command", { cmd: "toggle" }); setTimeout(refresh, 300); });
+$("recPause").onclick = () => act($("recPause"), "recErr", async () => { await post("/api/recorder/command", { cmd: "pause" }); setTimeout(refresh, 300); });
+
+const THEME_SWATCH = {
+  aurora: "linear-gradient(135deg,#04161a,#0a2f33 60%,#22b39a)",
+  midnight: "linear-gradient(135deg,#05060f,#141a3a 60%,#5a6eff)",
+  sunset: "linear-gradient(135deg,#1a0b10,#3a1420 50%,#ff8040)",
+  forest: "linear-gradient(135deg,#06120b,#10291a 55%,#5ac86e)",
+  graphite: "linear-gradient(135deg,#0b0b0c,#1c1d20 60%,#55565c)",
+  daylight: "linear-gradient(135deg,#eef5f3,#d9ebe6 60%,#9fd8ca)",
+  blossom: "linear-gradient(135deg,#fdf1f4,#f6dde6 55%,#ff8cb4)",
+};
+let previewTheme = null;
+function loadPreview() {
+  const frame = $("previewFrame");
+  const theme = S?.wallpaper?.theme || "aurora";
+  frame.src = "/wallpaper?theme=" + encodeURIComponent(theme) + "&t=" + Date.now();
+  previewTheme = theme;
+  scalePreview();
+}
+function scalePreview() { const w = $("preview").clientWidth; $("previewFrame").style.transform = "scale(" + (w / 1920) + ")"; }
+window.addEventListener("resize", scalePreview);
+function renderWallpaper(s) {
+  const w = s.wallpaper;
+  if (!w) return;
+  $("wpUnsupported").hidden = w.supported;
+  if (!keep("wpOn")) $("wpOn").checked = w.enabled;
+  $("wpOn").disabled = !w.supported;
+  document.querySelectorAll("#wpTimes button").forEach((b) => b.setAttribute("aria-selected", String(Number(b.dataset.t) === w.timesPerDay)));
+  $("wpStatus").textContent = w.busy ? "Updating…" : w.enabled ? (w.appliedAt ? "Updated " + ago(w.appliedAt) : "Not updated yet") + (w.nextAt ? " · next " + clock.format(new Date(w.nextAt)) : "") : "";
+  $("wpApply").disabled = !w.enabled || w.busy;
+  if (w.error && !$("wpErr").textContent) $("wpErr").textContent = w.error;
+  $("themes").innerHTML = Object.entries(w.themes).map(([k, l]) => '<button class="theme" data-theme="' + k + '" aria-pressed="' + (k === w.theme) + '"><div class="sw" style="background:' + THEME_SWATCH[k] + '"></div><span>' + esc(l) + "</span></button>").join("");
+  if (view === "wallpaper" && previewTheme !== w.theme) loadPreview();
+}
+async function wpUpdate(patch, btn) {
+  await act(btn, "wpErr", async () => { await post("/api/wallpaper", patch); });
+  editing.clear();
+  await refresh();
+  loadPreview();
+}
+$("wpOn").onchange = () => wpUpdate({ enabled: $("wpOn").checked }, $("wpOn"));
+document.querySelectorAll("#wpTimes button").forEach((b) => (b.onclick = () => wpUpdate({ timesPerDay: Number(b.dataset.t) })));
+$("themes").onclick = (e) => { const b = e.target.closest("[data-theme]"); if (b) wpUpdate({ theme: b.dataset.theme }); };
+$("wpApply").onclick = () => act($("wpApply"), "wpErr", async () => { await post("/api/wallpaper/apply"); await refresh(); loadPreview(); });
+
+function renderSettings(s) {
+  if (!keep("nameInput")) $("nameInput").value = s.deviceName || "";
+  $("accountLine").innerHTML = s.kind === "personal" ? "Personal account: <b>" + esc(s.account || "") + "</b>. Transcripts go to this account's History." : s.team ? "Company: <b>" + esc(s.team) + "</b>" : "";
+  $("teamPrefs").hidden = s.kind === "personal";
+  $("personalPrefs").hidden = s.kind !== "personal";
+  if (!keep("sheetOn")) $("sheetOn").checked = s.sheetEnabled;
+  if (s.kind === "personal" && s.choices && !keep("modeSel")) {
+    $("modeSel").innerHTML = Object.entries(s.choices.modes).map(([k, v]) => '<option value="' + esc(k) + '">' + esc(v) + "</option>").join("");
+    $("langSel").innerHTML = s.choices.languages.map((l) => "<option>" + esc(l) + "</option>").join("");
+    if (s.settings) { $("modeSel").value = s.settings.mode; $("langSel").value = s.settings.language; }
+  }
+  if (!keep("folder") && !editing.has("folder")) { $("folder").value = s.folder || ""; $("existing").checked = s.includeExisting; }
+  if (!keep("autoUpd")) $("autoUpd").checked = s.autoUpdate;
+  $("verLine").textContent = "Version " + s.version;
+  const u = s.update;
+  $("updState").textContent = !u ? "" : u.state === "current" ? "Up to date" : u.state === "checking" ? "Checking…" : u.state === "available" ? "Version " + u.latest + " is available" : u.state === "downloading" ? "Downloading " + u.progress + "%" : u.state === "installing" ? "Installing…" : u.state === "error" ? u.error : "";
+}
+async function savePrefs(patch) {
+  $("prefsErr").textContent = "";
+  try { await post("/api/prefs", patch); } catch (e) { $("prefsErr").textContent = e.message; }
+  editing.clear(); refresh();
+}
+$("nameSave").onclick = () => act($("nameSave"), "nameErr", async () => { await post("/api/prefs", { name: $("nameInput").value }); $("nameInput").blur(); await refresh(); });
+$("sheetOn").onchange = () => { editing.add("sheetOn"); savePrefs({ sheet: $("sheetOn").checked }); };
+$("modeSel").onchange = () => { editing.add("modeSel"); savePrefs({ mode: $("modeSel").value }); };
+$("langSel").onchange = () => { editing.add("modeSel"); savePrefs({ language: $("langSel").value }); };
+$("folderBtn").onclick = () => act($("folderBtn"), "folderErr", async () => { await post("/api/folder", { folder: $("folder").value, includeExisting: $("existing").checked }); editing.delete("folder"); await refresh(); });
+$("autoUpd").onchange = async () => { await post("/api/settings", { autoUpdate: $("autoUpd").checked }).catch(() => {}); refresh(); };
+$("checkUpd").onclick = () => act($("checkUpd"), null, async () => { await post("/api/update/check"); await refresh(); });
+$("resetBtn").onclick = () => act($("resetBtn"), "prefsErr", async () => {
+  if (!confirm("Disconnect this computer? It stops transcribing until you connect it again. The folder and the list of finished files are kept.")) return;
+  await post("/api/reset"); await refresh();
+});
+
+let wasInstalling = false;
+function renderUpdate(s) {
+  const u = s.update;
+  const show = u && ["available", "downloading", "installing"].includes(u.state);
+  $("updateBanner").hidden = !show;
+  if (!show) return;
+  $("updProg").hidden = u.state !== "downloading";
+  $("updProg").firstElementChild.style.width = (u.progress || 0) + "%";
+  $("updBtn").hidden = u.state !== "available";
+  if (u.state === "available") {
+    $("updTitle").textContent = "Version " + u.latest + " is ready";
+    $("updSub").textContent = s.autoUpdate ? "It installs by itself as soon as no file is being transcribed. Or install it now (takes a few seconds)." : "Install it now. The Bridge restarts by itself and keeps its settings.";
+  } else if (u.state === "downloading") {
+    $("updTitle").textContent = "Downloading version " + u.latest + "… " + u.progress + "%";
+    $("updSub").textContent = "";
+  } else {
+    wasInstalling = true;
+    $("updTitle").textContent = "Installing the update…";
+    $("updSub").textContent = "The Bridge restarts by itself in a few seconds. This window refreshes on its own.";
+  }
+}
+$("updBtn").onclick = () => act($("updBtn"), null, async () => { await post("/api/update/install"); await refresh(); });
+
+function render() {
+  const s = S;
+  if (!s) return;
+  const setup = !s.paired || s.needsPairing || !s.folder;
+  $("setup").hidden = !setup;
+  $("app").hidden = setup;
+  $("setupVersion").textContent = "Version " + s.version;
+  if (setup) {
+    const connect = !s.paired || s.needsPairing;
+    $("connectStep").hidden = !connect;
+    $("folderStep").hidden = connect;
+    $("step2bar").className = connect ? "" : "on";
+    $("removedNote").hidden = !s.needsPairing;
+    if (!$("joinName").value && !keep("joinName")) $("joinName").value = s.hostname || "";
+    if (!connect && !keep("setupFolder") && !editing.has("setupFolder") && !$("setupFolder").value) $("setupFolder").value = s.folder || "";
+    return;
+  }
+  $("sideName").textContent = s.deviceName || "This computer";
+  $("sideTeam").textContent = s.kind === "personal" ? (s.account || "Personal account") : (s.team || s.me?.data?.team || "");
+  $("sideConn").innerHTML = connPill(s);
+  $("sideVersion").textContent = "Version " + s.version;
+  $("offlineBanner").hidden = s.connection !== "offline";
+  renderUpdate(s);
+  if (view === "overview") renderOverview(s);
+  if (view === "activity") renderActivity(s);
+  renderRecorder(s);
+  if (view === "wallpaper") renderWallpaper(s);
+  if (view === "settings") renderSettings(s);
+}
+
+let loadedVersion = null;
+async function refresh() {
+  try {
+    S = await (await fetch("/api/status")).json();
+  } catch {
+    document.title = wasInstalling ? "Updating… · TEAMCRIBER Bridge" : "TEAMCRIBER Bridge (not running)";
+    return;
+  }
+  if (loadedVersion && S.version !== loadedVersion) { location.reload(); return; }
+  loadedVersion = S.version;
+  document.title = "TEAMCRIBER Bridge";
+  render();
+}
+
+// One tooltip for every [data-tip].
+const tip = $("tip");
+document.addEventListener("mouseover", (e) => {
+  const el = e.target.closest("[data-tip]");
+  if (!el) { tip.style.display = "none"; return; }
+  tip.textContent = el.dataset.tip;
+  tip.style.display = "block";
+  const r = el.getBoundingClientRect();
+  tip.style.left = Math.min(innerWidth - tip.offsetWidth - 8, Math.max(8, r.left + r.width / 2 - tip.offsetWidth / 2)) + "px";
+  tip.style.top = Math.max(8, r.top - tip.offsetHeight - 8) + "px";
+});
+
+refresh();
+setInterval(refresh, 2000);
+</script>
+</body>
+</html>

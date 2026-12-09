@@ -3,3 +3,5 @@ Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" |
   Where-Object { $_.ExecutablePath -like '*TeamFahadBridge*' } |
   ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 Start-Sleep -Seconds 1
+# The mic island (started by the bridge).
+Get-Process -Name TeamcriberIsland -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue

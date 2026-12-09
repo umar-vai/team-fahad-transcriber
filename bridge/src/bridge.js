@@ -73,7 +73,9 @@ export class Bridge {
     try {
       const info = await this.api.heartbeat({ folder: this.store.config.folder, queue: this.status.queue, current: this.status.current, error: this.status.lastError });
       this.settings = info.settings;
-      this.remote = { kind: info.kind, account: info.account, sheetEnabled: info.sheetEnabled, settings: info.settings, choices: info.choices };
+      this.remote = { kind: info.kind, account: info.account, sheetEnabled: info.sheetEnabled, settings: info.settings, choices: info.choices, team: info.team || null };
+      // The computer may have been renamed on the website.
+      if (info.name && info.name !== this.store.config.deviceName) this.store.saveConfig({ deviceName: info.name });
       this.status.online = true;
       this.status.needsPairing = false;
     } catch (error) {
@@ -81,14 +83,16 @@ export class Bridge {
     }
   }
 
+  /**
+   * No internet is not an error: the window and the website show "Offline" and files simply wait. Only real problems
+   * (a removed PC, a broken file, a server refusal) become lastError.
+   */
   noteApiError(error) {
     if (error instanceof ApiError) {
       this.status.online = error.status !== 0;
-      if (error.status === 401) {
-        this.status.needsPairing = true;
-        this.status.lastError = error.message;
-      } else if (error.status === 0) this.status.lastError = error.message;
-      else this.status.lastError = error.message;
+      if (error.status === 0) return;
+      if (error.status === 401) this.status.needsPairing = true;
+      this.status.lastError = error.message;
     } else this.status.lastError = String(error?.message || error);
   }
 

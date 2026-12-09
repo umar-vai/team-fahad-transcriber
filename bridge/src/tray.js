@@ -40,7 +40,7 @@ function iconFile() {
 }
 
 /** Opens the status window the same way the desktop icon does. */
-function openWindow() {
+export function openWindow() {
   const script = path.join(APP_DIR, "open-window.vbs");
   if (!fs.existsSync(script)) return;
   spawn(path.join(process.env.SystemRoot || "C:\\Windows", "System32", "wscript.exe"), [script], { detached: true, stdio: "ignore", windowsHide: false }).unref();

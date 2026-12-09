@@ -82,34 +82,69 @@ const roleLabel: Record<string, string> = { admin: "Admin", manager: "Manager", 
         <div class="section-head" style="margin:0">
           <div>
             <h2>Bridge PCs</h2>
-            <p>The Bridge app on each PC transcribes new recordings as soon as they arrive.</p>
+            <p>Every computer of this team, how much it sends, how well its representative speaks, and where it ranks.</p>
           </div>
           <span class="muted small-text" id="bridge-updated"></span>
         </div>
+
+        <div class="range-bar" id="bridge-range">
+          <div class="segmented" role="tablist" aria-label="Period">
+            <button type="button" data-days="1">Today</button>
+            <button type="button" data-days="7" aria-selected="true">7 days</button>
+            <button type="button" data-days="15">15 days</button>
+            <button type="button" data-days="30">30 days</button>
+            <button type="button" data-days="custom">Custom</button>
+          </div>
+          <div class="range-dates hidden" id="bridge-dates">
+            <label class="sr-only" for="bridge-from">From</label><input type="date" id="bridge-from" />
+            <span class="muted">to</span>
+            <label class="sr-only" for="bridge-to">To</label><input type="date" id="bridge-to" />
+            <button class="btn small" type="button" id="bridge-apply">Show</button>
+          </div>
+          <span class="muted small-text" id="bridge-range-label"></span>
+        </div>
+
         <div class="stats" id="bridge-stats"></div>
-        <div class="pc-grid" id="bridge-pcs"><p class="muted">Loading…</p></div>
         <div class="card flush hidden" id="pc-detail"></div>
+
+        <div class="grid-chart">
+          <section class="card flush">
+            <div class="card-head"><h3>Transcriptions per day</h3><span class="muted small-text" id="bridge-chart-note"></span></div>
+            <div class="card-body" id="bridge-chart"></div>
+          </section>
+          <section class="card flush">
+            <div class="card-head"><h3>Team speaking quality</h3><span class="muted small-text">average of scored calls</span></div>
+            <div class="card-body" id="bridge-quality"></div>
+          </section>
+        </div>
+
+        <section class="card flush">
+          <div class="card-head">
+            <div><h3>Leaderboard</h3><p class="muted small-text">Ranked 50% on quality (fluency and proficiency) and 50% on workload (files and minutes). Click a computer for its own dashboard.</p></div>
+          </div>
+          <div class="table-wrap" id="bridge-pcs"><p class="muted" style="padding:20px">Loading…</p></div>
+        </section>
 
         <div class="grid-2 manage-only">
           <section class="card stack">
-            <div class="card-title"><span class="icon-box"><Icon name="plus" /></span><div><h3>Add a PC</h3><p class="muted small-text">Get a one-time code, then type it in the Bridge app on that PC.</p></div></div>
+            <div class="card-title"><span class="icon-box"><Icon name="plus" /></span><div><h3>Add a computer</h3><p class="muted small-text">Easiest: set a company code below. On the new PC, open the Bridge app, choose <b>Join my company</b>, type the code and a name for the computer.</p></div></div>
             <div class="input-group">
-              <label>PC name<input id="bridge-name" type="text" maxlength="60" placeholder="e.g. PC-03" /></label>
-              <button class="btn" id="bridge-add" type="button">Get pairing code</button>
+              <label>Or get a one-time pairing code<input id="bridge-name" type="text" maxlength="60" placeholder="Computer name, e.g. Rahim" /></label>
+              <button class="btn ghost" id="bridge-add" type="button">Get pairing code</button>
             </div>
             <div id="pairing" class="notice hidden"></div>
           </section>
           <section class="card stack">
-            <div class="card-title"><span class="icon-box"><Icon name="settings" /></span><div><h3>PC settings</h3><p class="muted small-text">Used by every PC of this team.</p></div></div>
+            <div class="card-title"><span class="icon-box"><Icon name="settings" /></span><div><h3>Computer settings</h3><p class="muted small-text">Used by every computer of this team.</p></div></div>
             <div class="grid-2">
               <label>Output style<select id="bridge-mode"></select></label>
               <label>Language<select id="bridge-language"></select></label>
             </div>
             <div class="input-group">
-              <label>Team PIN <span class="hint" id="pin-state"></span><input id="bridge-pin" type="text" maxlength="40" autocomplete="off" placeholder="At least 4 characters" /></label>
-              <button class="btn ghost" id="bridge-pin-save" type="button">Save PIN</button>
+              <label>Company code <span class="hint" id="pin-state"></span><input id="bridge-pin" type="text" maxlength="40" autocomplete="off" placeholder="At least 4 characters" /></label>
+              <button class="btn ghost" id="bridge-pin-save" type="button">Save code</button>
             </div>
-            <p class="field-hint">On a fresh PC the Bridge app asks for this PIN, lists this team's computers, and the PC takes the chosen one's place and sheet tab.</p>
+            <p class="field-hint">Share this code only with your staff. It lets a computer join this team, or take the place of one of its computers.</p>
           </section>
         </div>
       </section>

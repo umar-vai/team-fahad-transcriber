@@ -633,3 +633,64 @@ export async function aiText(prompt: string): Promise<string> {
   const { text } = await generate([{ text: prompt }], { fastThinking: false });
   return text;
 }
+
+export interface SpeechScore {
+  fluency: number;
+  proficiency: number;
+  professionalism: number;
+  overall: number;
+  note: string;
+}
+
+const SCORE_SCHEMA = {
+  type: "OBJECT",
+  properties: {
+    fluency: { type: "INTEGER" },
+    proficiency: { type: "INTEGER" },
+    professionalism: { type: "INTEGER" },
+    note: { type: "STRING" },
+  },
+  required: ["fluency", "proficiency", "professionalism", "note"],
+};
+
+const clampScore = (value: unknown) => Math.max(0, Math.min(100, Math.round(Number(value) || 0)));
+
+/**
+ * Scores how well the representative (the staff member on the PC) speaks in one recorded call, from its transcript.
+ * Text only: the audio is not sent again, so this is fast and cheap.
+ */
+export async function scoreConversation(transcript: string): Promise<SpeechScore> {
+  const text = transcript.length > 40_000 ? `${transcript.slice(0, 30_000)}\n…\n${transcript.slice(-10_000)}` : transcript;
+  const prompt = `You review recorded calls of a customer service team. Below is the transcript of one recording made on a
+representative's computer. It may be in Bangla, English, Hindi, Urdu, Arabic or a mix.
+
+Score the REPRESENTATIVE (the staff member who serves the customer, not the customer) from 0 to 100:
+- fluency: speaks smoothly and clearly, complete sentences, few fillers, stops, repeats or broken phrases.
+- proficiency: knows the subject, answers correctly and confidently, explains well, solves the customer's need.
+- professionalism: polite greeting and closing, respectful tone, patience, no rude or careless words.
+
+Be fair and consistent: 85-100 excellent, 70-84 good, 50-69 needs practice, below 50 poor.
+If you cannot tell who the representative is, score the main speaker.
+"note" is one short sentence in simple English: the most useful advice for this representative.
+Return JSON only.
+
+TRANSCRIPT:
+${text}`;
+  const { text: answer } = await generate([{ text: prompt }], { schema: SCORE_SCHEMA, fastThinking: true, maxOutputTokens: 1024 });
+  let data: any;
+  try {
+    data = JSON.parse(stripFences(answer));
+  } catch {
+    throw new UserFacingError("The score could not be read.");
+  }
+  const fluency = clampScore(data.fluency);
+  const proficiency = clampScore(data.proficiency);
+  const professionalism = clampScore(data.professionalism);
+  return {
+    fluency,
+    proficiency,
+    professionalism,
+    overall: Math.round((fluency + proficiency + professionalism) / 3),
+    note: String(data.note || "").trim().slice(0, 300),
+  };
+}
