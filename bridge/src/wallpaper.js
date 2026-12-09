@@ -8,6 +8,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { log } from "./log.js";
+import { findBrowsers } from "./browser.js";
 
 export const THEMES = {
   aurora: "Aurora (dark teal)",
@@ -189,17 +190,6 @@ Set-ItemProperty 'HKCU:\Control Panel\Desktop' -Name WallpaperStyle -Value $env:
 Set-ItemProperty 'HKCU:\Control Panel\Desktop' -Name TileWallpaper -Value $env:TF_TILE
 if ([TfWp]::SystemParametersInfo(20, 0, $env:TF_FILE, 3) -eq 0) { throw 'Windows did not accept the wallpaper.' }`;
 
-function findBrowser() {
-  const roots = [process.env["ProgramFiles(x86)"], process.env.ProgramFiles, process.env.LOCALAPPDATA].filter(Boolean);
-  for (const root of roots) {
-    for (const rel of ["Microsoft\\Edge\\Application\\msedge.exe", "Google\\Chrome\\Application\\chrome.exe"]) {
-      const full = path.join(root, rel);
-      if (fs.existsSync(full)) return full;
-    }
-  }
-  return null;
-}
-
 export class Wallpaper {
   constructor(store, stats, { port, platform = process.platform } = {}) {
     this.store = store;
@@ -305,15 +295,53 @@ export class Wallpaper {
     for (const name of fs.existsSync(this.dir) ? fs.readdirSync(this.dir) : []) if (name.startsWith("scores-")) fs.rmSync(path.join(this.dir, name), { force: true });
   }
 
-  /** Photographs the wallpaper page with Edge at the screen's size and sets it as the desktop background. */
+  /** Photographs the wallpaper page with a Chromium browser at the screen's size and sets it as the desktop background. */
   async apply() {
     if (this.platform !== "win32") throw new Error("The wallpaper works on Windows only.");
     if (this.state.busy) return this.view();
     this.state.busy = true;
     this.state.error = null;
     try {
-      const browser = findBrowser();
-      if (!browser) throw new Error("Microsoft Edge was not found on this PC, so the wallpaper cannot be drawn.");
+      const browsers = findBrowsers();
+      if (!browsers.length) throw new Error("No Chromium browser (Edge, Chrome, Brave, Vivaldi, Opera, Dia) was found on this PC, so the wallpaper cannot be drawn.");
+      let [width, height] = (await powershell(SCREEN_PS).catch(() => "1920x1080")).split("x").map((n) => parseInt(n, 10));
+      if (!(width >= 640 && height >= 480)) [width, height] = [1920, 1080];
+      fs.mkdirSync(this.dir, { recursive: true });
+      // A new file name each time: Windows keeps showing a cached picture when the same path is set again.
+      const file = path.join(this.dir, `scores-${Date.now()}.png`);
+      const draw = (browser) => new Promise((resolve, reject) => {
+        const child = spawn(browser, [
+          "--headless=new", "--disable-gpu", "--hide-scrollbars", "--mute-audio", "--no-first-run", "--no-default-browser-check",
+          "--disable-extensions", "--force-device-scale-factor=1", `--user-data-dir=${path.join(this.dir, "browser")}`,
+          `--window-size=${width},${height}`, `--screenshot=${file}`, `http://127.0.0.1:${this.port}/wallpaper`,
+        ], { windowsHide: true, stdio: "ignore" });
+        const timer = setTimeout(() => child.kill(), 60_000);
+        child.on("error", (e) => (clearTimeout(timer), reject(e)));
+        child.on("close", () => (clearTimeout(timer), resolve()));
+      });
+      for (const browser of browsers) {
+        await draw(browser).catch(() => {});
+        if (fs.existsSync(file) && fs.statSync(file).size >= 5000) break;
+      }
+      if (!fs.existsSync(file) || fs.statSync(file).size < 5000) throw new Error("The browser could not draw the wallpaper.");
+      await powershell(SET_PS, { TF_FILE: original?.file && fs.existsSync(original.file) ? original.file : "", TF_STYLE: original?.style || "10", TF_TILE: original?.tile || "0" });
+      log("The original wallpaper is back.");
+    } catch (error) {
+      log(`Could not restore the wallpaper: ${error.message}`);
+    }
+    this.save({ original: null });
+    for (const name of fs.existsSync(this.dir) ? fs.readdirSync(this.dir) : []) if (name.startsWith("scores-")) fs.rmSync(path.join(this.dir, name), { force: true });
+  }
+
+  /** Photographs the wallpaper page with a Chromium browser at the screen's size and sets it as the desktop background. */
+  async apply() {
+    if (this.platform !== "win32") throw new Error("The wallpaper works on Windows only.");
+    if (this.state.busy) return this.view();
+    this.state.busy = true;
+    this.state.error = null;
+    try {
+      const browsers = findBrowsers();
+      if (!browsers.length) throw new Error("No Chromium browser (Edge, Chrome, Brave, Vivaldi, Opera, Dia) was found on this PC, so the wallpaper cannot be drawn.");
       let [width, height] = (await powershell(SCREEN_PS).catch(() => "1920x1080")).split("x").map((n) => parseInt(n, 10));
       if (!(width >= 640 && height >= 480)) [width, height] = [1920, 1080];
       fs.mkdirSync(this.dir, { recursive: true });
