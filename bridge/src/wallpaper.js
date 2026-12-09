@@ -9,7 +9,15 @@ import fs from "node:fs";
 import path from "node:path";
 import { log } from "./log.js";
 
-export const THEMES = { aurora: "Aurora (dark teal)", midnight: "Midnight (dark blue)", daylight: "Daylight (light)" };
+export const THEMES = {
+  aurora: "Aurora (dark teal)",
+  midnight: "Midnight (dark blue)",
+  sunset: "Sunset (warm)",
+  forest: "Forest (deep green)",
+  graphite: "Graphite (minimal)",
+  daylight: "Daylight (light mint)",
+  blossom: "Blossom (light pink)",
+};
 /** Local hours of the day when the wallpaper is refreshed. */
 export const SLOTS = { 2: [9, 17], 3: [9, 13, 18] };
 const CHECK_MS = 5 * 60_000;
@@ -77,6 +85,10 @@ export function wallpaperHtml(data, { theme = "aurora", name = "", now = new Dat
   :root { --u: min(calc(100vw / 1920), calc(100vh / 1080)); }
   .aurora { --bg1:#04161a; --bg2:#0a2f33; --glow1:rgba(34,179,154,.55); --glow2:rgba(46,120,200,.35); --glow3:rgba(160,90,220,.22); --ink:#eaf6f3; --muted:rgba(234,246,243,.62); --glass:rgba(255,255,255,.065); --line:rgba(255,255,255,.13); --accent:#3fd5b8; --track:rgba(255,255,255,.12); }
   .midnight { --bg1:#05060f; --bg2:#141a3a; --glow1:rgba(90,110,255,.45); --glow2:rgba(0,190,255,.25); --glow3:rgba(255,80,160,.18); --ink:#eef0ff; --muted:rgba(238,240,255,.6); --glass:rgba(255,255,255,.06); --line:rgba(255,255,255,.12); --accent:#8fa2ff; --track:rgba(255,255,255,.12); }
+  .sunset { --bg1:#1a0b10; --bg2:#3a1420; --glow1:rgba(255,128,64,.55); --glow2:rgba(255,64,120,.35); --glow3:rgba(255,200,90,.22); --ink:#fff3ec; --muted:rgba(255,243,236,.62); --glass:rgba(255,255,255,.07); --line:rgba(255,255,255,.14); --accent:#ffa36b; --track:rgba(255,255,255,.12); }
+  .forest { --bg1:#06120b; --bg2:#10291a; --glow1:rgba(90,200,110,.42); --glow2:rgba(200,220,90,.2); --glow3:rgba(40,150,120,.3); --ink:#eef7ee; --muted:rgba(238,247,238,.6); --glass:rgba(255,255,255,.06); --line:rgba(255,255,255,.12); --accent:#8be39b; --track:rgba(255,255,255,.12); }
+  .graphite { --bg1:#0b0b0c; --bg2:#1c1d20; --glow1:rgba(255,255,255,.08); --glow2:rgba(255,255,255,.04); --glow3:rgba(255,255,255,.03); --ink:#f4f4f5; --muted:rgba(244,244,245,.55); --glass:rgba(255,255,255,.05); --line:rgba(255,255,255,.1); --accent:#ffffff; --track:rgba(255,255,255,.12); }
+  .blossom { --bg1:#fdf1f4; --bg2:#f6dde6; --glow1:rgba(255,140,180,.35); --glow2:rgba(190,140,255,.22); --glow3:rgba(255,200,160,.3); --ink:#2a1420; --muted:rgba(42,20,32,.58); --glass:rgba(255,255,255,.6); --line:rgba(42,20,32,.08); --accent:#d6457a; --track:rgba(42,20,32,.1); }
   .daylight { --bg1:#eef5f3; --bg2:#d9ebe6; --glow1:rgba(34,179,154,.35); --glow2:rgba(80,150,255,.22); --glow3:rgba(255,190,120,.25); --ink:#0f1a1f; --muted:rgba(15,26,31,.58); --glass:rgba(255,255,255,.62); --line:rgba(15,26,31,.09); --accent:#0b7a68; --track:rgba(15,26,31,.1); }
   * { box-sizing:border-box; margin:0; }
   html, body { width:100vw; height:100vh; overflow:hidden; }
@@ -86,6 +98,12 @@ export function wallpaperHtml(data, { theme = "aurora", name = "", now = new Dat
       radial-gradient(calc(800*var(--u)) calc(800*var(--u)) at 98% 92%, var(--glow2), transparent 70%),
       radial-gradient(calc(900*var(--u)) calc(600*var(--u)) at 30% 110%, var(--glow3), transparent 70%),
       linear-gradient(135deg, var(--bg1), var(--bg2)); }
+  body::before { content:""; position:absolute; inset:0; pointer-events:none; }
+  .graphite::before { background-image: radial-gradient(rgba(255,255,255,.07) 1px, transparent 1.4px); background-size: calc(28*var(--u)) calc(28*var(--u)); }
+  .forest::before { background: repeating-linear-gradient(115deg, rgba(255,255,255,.025) 0 calc(2*var(--u)), transparent calc(2*var(--u)) calc(46*var(--u))); }
+  .sunset::before { background: radial-gradient(circle at 70% 120%, rgba(255,170,90,.28), transparent 55%); }
+  .blossom::before { background-image: radial-gradient(rgba(214,69,122,.08) 1.2px, transparent 1.6px); background-size: calc(34*var(--u)) calc(34*var(--u)); }
+  .midnight::before { background-image: radial-gradient(rgba(255,255,255,.5) 1px, transparent 1.5px), radial-gradient(rgba(255,255,255,.3) 1px, transparent 1.5px); background-size: calc(190*var(--u)) calc(170*var(--u)), calc(110*var(--u)) calc(130*var(--u)); background-position: 0 0, calc(40*var(--u)) calc(60*var(--u)); opacity:.35; }
   .wrap { position:absolute; top:calc(70*var(--u)); right:calc(80*var(--u)); bottom:calc(110*var(--u)); width:calc(760*var(--u)); display:flex; flex-direction:column; gap:calc(22*var(--u)); }
   .brand { display:flex; align-items:center; gap:calc(10*var(--u)); font-size:calc(16*var(--u)); letter-spacing:.14em; font-weight:700; color:var(--muted); }
   .brand i { width:calc(10*var(--u)); height:calc(10*var(--u)); border-radius:50%; background:var(--accent); box-shadow:0 0 calc(18*var(--u)) var(--accent); }

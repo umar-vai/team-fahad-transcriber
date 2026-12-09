@@ -7,7 +7,7 @@ import { spawnSync } from "node:child_process";
 import { Store } from "../src/store.js";
 import { Recorder, mixRecording, recordingName } from "../src/recorder.js";
 import { isRecording } from "../src/processor.js";
-import { Wallpaper, lastSlot, nextSlot, wallpaperHtml } from "../src/wallpaper.js";
+import { THEMES, Wallpaper, lastSlot, nextSlot, wallpaperHtml } from "../src/wallpaper.js";
 
 process.env.BRIDGE_QUIET = "1";
 const hasFfmpeg = spawnSync("ffmpeg", ["-version"]).status === 0;
@@ -44,7 +44,9 @@ test("wallpaper slots: last and next update times", () => {
 });
 
 test("wallpaper page shows rank, numbers and scores, escaped", () => {
-  for (const theme of ["aurora", "midnight", "daylight"]) {
+  assert.ok(Object.keys(THEMES).length >= 5);
+  for (const theme of Object.keys(THEMES)) {
+    assert.match(wallpaperHtml(sample, { theme }), new RegExp(`class="${theme}"`));
     const html = wallpaperHtml(sample, { theme, name: "Desk <4>", now: new Date(2026, 11, 9, 10) });
     assert.match(html, /#1/);
     assert.match(html, /of 12/);

@@ -203,7 +203,7 @@
   .island-demo .cap { position: absolute; bottom: 12px; left: 0; right: 0; text-align: center; color: rgba(255,255,255,.7); font-size: 12.5px; }
 
   /* Wallpaper */
-  .themes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+  .themes { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 10px; }
   .theme { border: 1px solid var(--line); border-radius: 12px; padding: 8px; background: var(--surface); cursor: pointer; text-align: left; display: grid; gap: 6px; }
   .theme[aria-pressed=true] { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
   .theme .sw { height: 52px; border-radius: 8px; }
@@ -429,7 +429,7 @@
           <div class="err" id="wpErr"></div>
         </div>
         <div class="card card-pad stack">
-          <h2>Style</h2>
+          <div class="row" style="justify-content:space-between"><h2>Style</h2><span class="muted small">7 presets. Pick one; the preview shows how it looks.</span></div>
           <div class="themes" id="themes"></div>
           <div class="preview" id="preview"><iframe id="previewFrame" title="Wallpaper preview" tabindex="-1"></iframe></div>
         </div>
@@ -753,7 +753,15 @@ $("recFolderSave").onclick = () => recUpdate({ folder: $("recFolder").value });
 $("recToggle").onclick = () => act($("recToggle"), "recErr", async () => { await post("/api/recorder/command", { cmd: "toggle" }); setTimeout(refresh, 300); });
 $("recPause").onclick = () => act($("recPause"), "recErr", async () => { await post("/api/recorder/command", { cmd: "pause" }); setTimeout(refresh, 300); });
 
-const THEME_SWATCH = { aurora: "linear-gradient(135deg,#04161a,#0a2f33 60%,#22b39a)", midnight: "linear-gradient(135deg,#05060f,#141a3a 60%,#5a6eff)", daylight: "linear-gradient(135deg,#eef5f3,#d9ebe6 60%,#9fd8ca)" };
+const THEME_SWATCH = {
+  aurora: "linear-gradient(135deg,#04161a,#0a2f33 60%,#22b39a)",
+  midnight: "linear-gradient(135deg,#05060f,#141a3a 60%,#5a6eff)",
+  sunset: "linear-gradient(135deg,#1a0b10,#3a1420 50%,#ff8040)",
+  forest: "linear-gradient(135deg,#06120b,#10291a 55%,#5ac86e)",
+  graphite: "linear-gradient(135deg,#0b0b0c,#1c1d20 60%,#55565c)",
+  daylight: "linear-gradient(135deg,#eef5f3,#d9ebe6 60%,#9fd8ca)",
+  blossom: "linear-gradient(135deg,#fdf1f4,#f6dde6 55%,#ff8cb4)",
+};
 let previewTheme = null;
 function loadPreview() {
   const frame = $("previewFrame");
