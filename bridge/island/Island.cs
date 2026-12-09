@@ -19,6 +19,7 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Media.Effects;
+using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
 using System.Windows.Threading;
 
@@ -274,7 +275,7 @@ namespace Teamcriber
 
     class Island : Window
     {
-        const double IdleWidth = 132, RecordWidth = 268, PausedWidth = 236, PillHeight = 40;
+        const double IdleWidth = 132, RecordWidth = 268, PausedWidth = 236, PillHeight = 40, PillTop = 10, WindowWidth = 420, WindowHeight = 86;
         static readonly Color Teal = Color.FromRgb(0x3F, 0xD5, 0xB8);
         static readonly Color Red = Color.FromRgb(0xFF, 0x4D, 0x5E);
         static readonly Color Amber = Color.FromRgb(0xF6, 0xB9, 0x4C);
@@ -287,7 +288,11 @@ namespace Teamcriber
         string singleAction = "toggle";
         string doubleAction = "pause";
 
-        Border pill, glow, gloss;
+        Border pill, glow, gloss, rim;
+        Image backdrop;
+        Border glassTint;
+        DispatcherTimer backdropTimer;
+        bool backdropOn;
         ScaleTransform pillScale;
         TextBlock label;
         System.Windows.Shapes.Path micIcon;
@@ -311,12 +316,12 @@ namespace Teamcriber
             ShowInTaskbar = false;
             ShowActivated = false;
             ResizeMode = ResizeMode.NoResize;
-            Width = 420;
-            Height = 86;
+            Width = WindowWidth;
+            Height = WindowHeight;
             Left = SystemParameters.PrimaryScreenWidth / 2 - Width / 2;
             Top = 0;
             Content = Build();
-            SourceInitialized += delegate { MakeNoActivate(); };
+            SourceInitialized += delegate { MakeNoActivate(); StartBackdrop(); };
 
             clickTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(260) };
             clickTimer.Tick += delegate { clickTimer.Stop(); Run(singleAction); };
@@ -363,14 +368,37 @@ namespace Teamcriber
             pill.RenderTransform = pillScale;
 
             Grid inside = new Grid();
-            // Liquid glass shine: a soft light on the upper half.
+            // Liquid glass: a blurred, brightened copy of the screen behind the pill (see CaptureBackdrop), a faint tint,
+            // a bright curved rim and a soft light on the upper half. Without the copy (older Windows) the dark fill stays.
+            backdrop = new Image { Stretch = Stretch.Fill, Width = WindowWidth, Height = WindowHeight, HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, -(PillTop + 1), 0, 0), IsHitTestVisible = false, Visibility = Visibility.Collapsed,
+                Effect = new BlurEffect { Radius = 18, KernelType = KernelType.Gaussian } };
+            inside.Children.Add(backdrop);
+            Border tint = new Border { IsHitTestVisible = false, Visibility = Visibility.Collapsed,
+                Background = new LinearGradientBrush(Color.FromArgb(0x38, 0xFF, 0xFF, 0xFF), Color.FromArgb(0x70, 0x0A, 0x10, 0x18), 90) };
+            inside.Children.Add(tint);
+            glassTint = tint;
+            // Light bending at the edge: a bright rim that is strongest at the top left and bottom right, like a thick glass lens.
+            rim = new Border
+            {
+                CornerRadius = new CornerRadius(PillHeight / 2), IsHitTestVisible = false, BorderThickness = new Thickness(1.5), Margin = new Thickness(0.5),
+                BorderBrush = new LinearGradientBrush(new GradientStopCollection {
+                    new GradientStop(Color.FromArgb(0xE0, 0xFF, 0xFF, 0xFF), 0.0), new GradientStop(Color.FromArgb(0x10, 0xFF, 0xFF, 0xFF), 0.35),
+                    new GradientStop(Color.FromArgb(0x10, 0xFF, 0xFF, 0xFF), 0.65), new GradientStop(Color.FromArgb(0x90, 0xFF, 0xFF, 0xFF), 1.0) }, new Point(0, 0), new Point(1, 1)),
+            };
             gloss = new Border
             {
                 CornerRadius = new CornerRadius(PillHeight / 2, PillHeight / 2, 8, 8), Height = PillHeight / 2 - 1, VerticalAlignment = VerticalAlignment.Top,
                 Margin = new Thickness(6, 1, 6, 0), IsHitTestVisible = false,
-                Background = new LinearGradientBrush(Color.FromArgb(0x40, 0xFF, 0xFF, 0xFF), Color.FromArgb(0x00, 0xFF, 0xFF, 0xFF), 90),
+                Background = new LinearGradientBrush(Color.FromArgb(0x50, 0xFF, 0xFF, 0xFF), Color.FromArgb(0x00, 0xFF, 0xFF, 0xFF), 90),
             };
             inside.Children.Add(gloss);
+            inside.Children.Add(rim);
+            pill.SizeChanged += delegate
+            {
+                double w = Math.Max(1, pill.ActualWidth - 2), h = Math.Max(1, pill.ActualHeight - 2);
+                inside.Clip = new RectangleGeometry(new Rect(0, 0, w, h), h / 2, h / 2);
+            };
 
             StackPanel row = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
 
@@ -658,6 +686,78 @@ namespace Teamcriber
             if (start < 0) return null;
             int end = json.IndexOf('"', start + 1);
             return end < 0 ? null : json.Substring(start + 1, end - start - 1);
+        }
+
+        // ---------- Glass backdrop: a copy of the screen behind the island, refreshed a few times a second.
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct BmpHeader { public int Size, Width, Height; public short Planes, BitCount; public int Compression, SizeImage, XPels, YPels, ClrUsed, ClrImportant; }
+
+        [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr hwnd);
+        [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr hwnd, IntPtr dc);
+        [DllImport("user32.dll")] static extern bool SetWindowDisplayAffinity(IntPtr hwnd, uint affinity);
+        [DllImport("gdi32.dll")] static extern IntPtr CreateCompatibleDC(IntPtr dc);
+        [DllImport("gdi32.dll")] static extern IntPtr CreateCompatibleBitmap(IntPtr dc, int w, int h);
+        [DllImport("gdi32.dll")] static extern IntPtr SelectObject(IntPtr dc, IntPtr obj);
+        [DllImport("gdi32.dll")] static extern bool BitBlt(IntPtr dest, int x, int y, int w, int h, IntPtr src, int sx, int sy, int rop);
+        [DllImport("gdi32.dll")] static extern int GetDIBits(IntPtr dc, IntPtr bmp, uint start, uint lines, byte[] bits, ref BmpHeader info, uint usage);
+        [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr obj);
+        [DllImport("gdi32.dll")] static extern bool DeleteDC(IntPtr dc);
+
+        /// <summary>Hides the island from screen copies (Windows 10 2004 and newer) so it can copy what is behind it without copying itself.</summary>
+        void StartBackdrop()
+        {
+            try
+            {
+                IntPtr hwnd = new WindowInteropHelper(this).Handle;
+                const uint WDA_EXCLUDEFROMCAPTURE = 0x11;
+                if (!SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)) return;
+                backdropTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
+                backdropTimer.Tick += delegate { CaptureBackdrop(); };
+                backdropTimer.Start();
+                CaptureBackdrop();
+            }
+            catch (Exception) { }
+        }
+
+        void CaptureBackdrop()
+        {
+            IntPtr screen = IntPtr.Zero, mem = IntPtr.Zero, bmp = IntPtr.Zero;
+            try
+            {
+                PresentationSource source = PresentationSource.FromVisual(this);
+                if (source == null || source.CompositionTarget == null) return;
+                double sx = source.CompositionTarget.TransformToDevice.M11, sy = source.CompositionTarget.TransformToDevice.M22;
+                int x = (int)Math.Round(Left * sx), y = (int)Math.Round(Top * sy), w = (int)Math.Round(WindowWidth * sx), h = (int)Math.Round(WindowHeight * sy);
+                if (w < 8 || h < 8) return;
+                screen = GetDC(IntPtr.Zero);
+                mem = CreateCompatibleDC(screen);
+                bmp = CreateCompatibleBitmap(screen, w, h);
+                IntPtr old = SelectObject(mem, bmp);
+                bool ok = BitBlt(mem, 0, 0, w, h, screen, x, y, 0x00CC0020);
+                SelectObject(mem, old);
+                if (!ok) return;
+                BmpHeader info = new BmpHeader { Size = 40, Width = w, Height = -h, Planes = 1, BitCount = 32, Compression = 0 };
+                byte[] bits = new byte[w * h * 4];
+                if (GetDIBits(mem, bmp, 0, (uint)h, bits, ref info, 0) == 0) return;
+                BitmapSource image = BitmapSource.Create(w, h, 96, 96, PixelFormats.Bgr32, null, bits, w * 4);
+                image.Freeze();
+                backdrop.Source = image;
+                if (!backdropOn)
+                {
+                    backdropOn = true;
+                    backdrop.Visibility = Visibility.Visible;
+                    glassTint.Visibility = Visibility.Visible;
+                    pill.Background = Brushes.Transparent;
+                }
+            }
+            catch (Exception) { }
+            finally
+            {
+                if (bmp != IntPtr.Zero) DeleteObject(bmp);
+                if (mem != IntPtr.Zero) DeleteDC(mem);
+                if (screen != IntPtr.Zero) ReleaseDC(IntPtr.Zero, screen);
+            }
         }
 
         [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr hwnd, int index);
