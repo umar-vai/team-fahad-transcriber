@@ -211,6 +211,38 @@
   .preview { position: relative; aspect-ratio: 16 / 9; border-radius: 12px; overflow: hidden; border: 1px solid var(--line); background: #000; }
   .preview iframe { position: absolute; top: 0; left: 0; width: 1920px; height: 1080px; border: 0; transform-origin: 0 0; pointer-events: none; }
 
+  .link-btn { border: 0; background: none; padding: 0; margin-top: 16px; color: var(--muted); font-weight: 600; font-size: 13px; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+  .link-btn:hover { color: var(--text); }
+  .glass-places { padding: 4px 0 0 14px; border-left: 2px solid var(--line); }
+
+  /* ---------- Glass effect (Settings, Glass effect). Off by default; each place has its own switch. ---------- */
+  .glass-backdrop { position: fixed; inset: 0; z-index: -1; pointer-events: none; display: none; overflow: hidden; background: var(--bg); }
+  .glass-backdrop i { position: absolute; border-radius: 50%; filter: blur(40px); opacity: .75; }
+  .glass-backdrop i:nth-child(1) { width: 520px; height: 520px; left: -120px; top: -140px; background: radial-gradient(circle, #22b39a, transparent 70%); }
+  .glass-backdrop i:nth-child(2) { width: 560px; height: 560px; right: -160px; top: 30%; background: radial-gradient(circle, #5a7dff, transparent 70%); }
+  .glass-backdrop i:nth-child(3) { width: 420px; height: 420px; left: 35%; bottom: -180px; background: radial-gradient(circle, #c06bff, transparent 70%); opacity: .5; }
+  body.glass-any:not(.g-window) .glass-backdrop { display: block; }
+  body.glass-any:not(.g-window) { background: transparent; }
+  body.glass-any:not(.g-window) .setup { background: transparent; }
+  body.glass-any { --glass-bg: linear-gradient(135deg, rgba(255,255,255,.62), rgba(255,255,255,.38)); --glass-line: rgba(255,255,255,.75); --glass-hi: rgba(255,255,255,.9); --glass-shadow: 0 8px 30px rgba(15,26,31,.10); }
+  @media (prefers-color-scheme: dark) {
+    body.glass-any { --glass-bg: linear-gradient(135deg, rgba(40,52,58,.55), rgba(18,26,30,.40)); --glass-line: rgba(255,255,255,.12); --glass-hi: rgba(255,255,255,.16); --glass-shadow: 0 8px 30px rgba(0,0,0,.35); }
+  }
+  /* Window background: Windows 11 acrylic shows through (the app makes the window see-through). */
+  html:has(body.g-window), body.g-window, body.g-window .app, body.g-window .setup, body.g-window main { background: transparent; }
+  /* Side bar */
+  body.g-side .side { background: var(--glass-bg); border-right-color: var(--glass-line); -webkit-backdrop-filter: blur(26px) saturate(170%); backdrop-filter: blur(26px) saturate(170%); box-shadow: inset -1px 0 0 var(--glass-hi); }
+  body.g-side .side-foot { background: rgba(127,127,127,.10); }
+  /* Cards and panels */
+  body.g-cards .main-in .card, body.g-cards .banner { background: var(--glass-bg); border-color: var(--glass-line); -webkit-backdrop-filter: blur(22px) saturate(160%); backdrop-filter: blur(22px) saturate(160%); box-shadow: inset 0 1px 0 var(--glass-hi), var(--glass-shadow); }
+  body.g-cards .main-in .card-head { border-bottom-color: var(--glass-line); }
+  body.g-cards .main-in .list .item { border-top-color: var(--glass-line); }
+  body.g-cards .main-in .seg, body.g-cards .main-in .theme { background: rgba(127,127,127,.10); border-color: var(--glass-line); }
+  body.g-cards .rank-card { box-shadow: inset 0 1px 0 rgba(255,255,255,.35), 0 10px 30px rgba(8,60,52,.25); }
+  /* Connect screen */
+  body.g-setup .setup-card { background: var(--glass-bg); border-color: var(--glass-line); -webkit-backdrop-filter: blur(28px) saturate(170%); backdrop-filter: blur(28px) saturate(170%); box-shadow: inset 0 1px 0 var(--glass-hi), var(--glass-shadow); }
+  body.g-setup .setup .way { background: rgba(127,127,127,.08); border-color: var(--glass-line); }
+
   @media (max-width: 860px) {
     .app { grid-template-columns: 76px 1fr; }
     .side .brand > div, .nav button span, .side-foot { display: none; }
@@ -221,6 +253,7 @@
 </style>
 </head>
 <body>
+<div class="glass-backdrop" aria-hidden="true"><i></i><i></i><i></i></div>
 <div class="tip-box" id="tip"></div>
 
 <!-- ============ Setup: connect this computer, then choose the folder ============ -->
@@ -237,16 +270,20 @@
       <p class="muted" style="margin-top:4px">Your recordings will be transcribed automatically and counted on your company's dashboard.</p>
       <div class="notice bad" id="removedNote" style="margin-top:14px" hidden><span data-icon="alert"></span><span>This computer was disconnected from the website (it was removed, or another computer took its place). Connect it again below.</span></div>
       <div class="ways">
-        <button class="way" data-way="join" aria-pressed="true"><span class="ic" data-icon="building"></span><b>Join my company</b><small>Use the company code from your manager</small></button>
-        <button class="way" data-way="replace"><span class="ic" data-icon="swap"></span><b>Replace a computer</b><small>Take the place of a computer already on the website</small></button>
-        <button class="way" data-way="code"><span class="ic" data-icon="key"></span><b>Pairing code</b><small>Type a one-time code from the website</small></button>
-        <button class="way" data-way="google"><span class="ic" data-icon="user"></span><b>Personal account</b><small>Sign in with Google, for your own History</small></button>
+        <button class="way" data-way="join" aria-pressed="true"><span class="ic" data-icon="building"></span><b>Join a team</b><small>Paste the join code or link from your manager</small></button>
+        <button class="way" data-way="google"><span class="ic" data-icon="user"></span><b>Sign in with Google</b><small>Your own account only, not part of any team</small></button>
+      </div>
+      <div class="ways" id="moreWays" hidden>
+        <button class="way" data-way="replace"><span class="ic" data-icon="swap"></span><b>Replace a computer</b><small>Take the place of a team computer, with the company code (PIN)</small></button>
+        <button class="way" data-way="code"><span class="ic" data-icon="key"></span><b>Pairing code</b><small>Type a one-time pairing code from the website</small></button>
       </div>
 
       <div class="stack" data-panel="join">
-        <label class="field">Company code<input type="text" id="joinPin" placeholder="Ask your manager" maxlength="40" autocomplete="off"></label>
-        <label class="field">Name for this computer <small>How it appears on the dashboard, for example your name. You can change it later.</small><input type="text" id="joinName" maxlength="60" autocomplete="off"></label>
-        <div class="row"><button class="btn" id="joinBtn">Connect</button><span class="muted small" id="joinTeam"></span></div>
+        <label class="field">Join code or link <small>For example ABCDE-FGH23, or the whole link your manager sent</small><input type="text" id="joinCode" placeholder="ABCDE-FGH23" maxlength="300" autocomplete="off" spellcheck="false"></label>
+        <div class="notice good" id="joinTeam" hidden><span data-icon="building"></span><span id="joinTeamText"></span></div>
+        <label class="field">Name for this computer <small>How it appears on the team's dashboard, for example your name. You can change it later.</small><input type="text" id="joinName" maxlength="60" autocomplete="off"></label>
+        <div class="row"><button class="btn" id="joinBtn">Join the team</button></div>
+        <div class="notice warn" id="joinTaken" hidden><span data-icon="alert"></span><span class="stack" style="gap:10px"><span id="joinTakenText"></span><span class="row"><button class="btn small" id="joinReplace">Take its place</button><button class="btn ghost small" id="joinRename">Choose another name</button></span></span></div>
         <div class="err" id="joinErr"></div>
       </div>
 
@@ -267,11 +304,12 @@
       </div>
 
       <div class="stack" data-panel="google" hidden>
-        <p class="muted">Transcripts go to <b>your own History</b> on the website, not to a company. The website opens in your browser: sign in and press <b>Allow this computer</b>.</p>
+        <p class="muted">Transcripts go to <b>your own History</b> on the website. This computer does not join any team and is not ranked. The website opens in your browser: sign in and press <b>Allow this computer</b>.</p>
         <div><button class="btn" id="googleBtn">Sign in with Google</button></div>
         <div class="notice info" id="googleWait" hidden><span data-icon="info"></span><span>Check that the website shows this code, then allow it: <b id="googleCode" class="code-big" style="font-size:18px"></b><br><span class="small">Browser did not open? Go to <span id="googleLink"></span></span></span></div>
         <div class="err" id="googleErr"></div>
       </div>
+      <button class="link-btn" id="moreBtn">More options</button>
     </div>
 
     <div id="folderStep" hidden>
@@ -460,11 +498,19 @@
           </div>
         </div>
         <div class="card">
+          <div class="card-head"><h2>Glass effect</h2><span class="muted small">Off by default</span></div>
+          <div class="card-body stack">
+            <label class="switch"><span><b>Glass effect</b><small>A frosted, see-through look. The mic island at the top of the screen is always glass.</small></span><input type="checkbox" id="glassOn"></label>
+            <div class="stack glass-places" id="glassPlaces" hidden></div>
+            <div class="err" id="glassErr"></div>
+          </div>
+        </div>
+        <div class="card">
           <div class="card-head"><h2>Updates and start-up</h2><span class="muted small" id="verLine"></span></div>
           <div class="card-body stack">
             <label class="switch"><span><b>Install updates automatically</b><small>Waits until no file is being transcribed and nothing is recording</small></span><input type="checkbox" id="autoUpd"></label>
             <div class="row"><button class="btn ghost small" id="checkUpd"><span data-icon="refresh"></span>Check for updates</button><span class="muted small" id="updState"></span></div>
-            <div class="notice"><span data-icon="power"></span><span>The Bridge starts by itself when Windows starts and runs in the system tray (next to the clock). Closing this window does not stop it.</span></div>
+            <div class="notice"><span data-icon="power"></span><span>The Bridge starts by itself when Windows starts and runs in the system tray (next to the clock). Closing this window does not stop it: right-click the tray icon and choose Exit to stop it.</span></div>
           </div>
         </div>
         <div class="card">
@@ -520,7 +566,7 @@ const dayFmt = new Intl.DateTimeFormat("en-US", { day: "numeric", month: "short"
 async function post(path, body) {
   const r = await fetch(path, { method: "POST", headers: { "content-type": "application/json", "x-bridge": "1" }, body: JSON.stringify(body || {}) });
   const d = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(d.error || "Something went wrong. Please try again.");
+  if (!r.ok) { const e = new Error(d.error || "Something went wrong. Please try again."); e.status = r.status; throw e; }
   return d;
 }
 /** Runs an action with the button busy, showing an error in the given element. */
@@ -544,12 +590,57 @@ function showWay(w) {
   document.querySelectorAll("[data-panel]").forEach((p) => (p.hidden = p.dataset.panel !== w));
 }
 document.querySelectorAll(".way").forEach((b) => (b.onclick = () => showWay(b.dataset.way)));
-$("joinBtn").onclick = () => act($("joinBtn"), "joinErr", async () => {
+$("moreBtn").onclick = () => { const open = $("moreWays").hidden; $("moreWays").hidden = !open; $("moreBtn").textContent = open ? "Fewer options" : "More options"; if (!open && (way === "replace" || way === "code")) showWay("join"); };
+
+// Join a team with a join code or link.
+const codeOf = (text) => { const t = String(text || "").trim(); const m = t.match(/[?&]code=([A-Za-z0-9-]+)/); return (m ? m[1] : t).toUpperCase().replace(/[^A-Z0-9]/g, ""); };
+let joinChecked = "";
+let joinTimer = null;
+async function checkJoin() {
+  const code = codeOf($("joinCode").value);
+  if (code.length !== 10) { $("joinTeam").hidden = true; joinChecked = ""; return; }
+  if (code === joinChecked) return;
+  joinChecked = code;
+  $("joinErr").textContent = "";
+  try {
+    const d = await post("/api/join-info", { code });
+    if (codeOf($("joinCode").value) !== code) return;
+    $("joinTeamText").innerHTML = "You are joining <b>" + esc(d.team) + "</b>" + (d.once ? " (one-time code)" : "") + ".";
+    $("joinTeam").hidden = false;
+  } catch (e) { $("joinTeam").hidden = true; $("joinErr").textContent = e.message; }
+}
+$("joinCode").oninput = () => { $("joinTaken").hidden = true; clearTimeout(joinTimer); joinTimer = setTimeout(checkJoin, 500); };
+async function join(replace) {
+  const code = codeOf($("joinCode").value);
+  if (code.length !== 10) throw new Error("Paste the join code (10 letters and numbers) or the link from your manager.");
   if (!$("joinName").value.trim()) throw new Error("Type a name for this computer.");
-  await post("/api/link", { pin: $("joinPin").value, key: "new", name: $("joinName").value });
-  $("joinPin").value = "";
+  try {
+    await post("/api/join", { code, name: $("joinName").value, replace });
+  } catch (e) {
+    if (e.status === 409) { $("joinTakenText").textContent = e.message; $("joinTaken").hidden = false; return; }
+    throw e;
+  }
+  $("joinTaken").hidden = true; $("joinCode").value = ""; $("joinTeam").hidden = true; joinChecked = "";
   await refresh();
-});
+}
+$("joinBtn").onclick = () => act($("joinBtn"), "joinErr", () => join(false));
+$("joinReplace").onclick = () => act($("joinReplace"), "joinErr", () => join(true));
+$("joinRename").onclick = () => { $("joinTaken").hidden = true; $("joinName").focus(); $("joinName").select(); };
+/** Called by the desktop app when a join link (teamcriber://join?code=...) is opened. */
+window.bridgeJoin = async (code) => {
+  if (!S) await refresh();
+  if (S && S.paired && !S.needsPairing) {
+    if (!confirm("This computer is already connected" + (S.team ? " to " + S.team : "") + ". Disconnect it and join the team from the link?")) return;
+    await post("/api/reset").catch(() => {});
+    await refresh();
+  }
+  showWay("join");
+  $("joinCode").value = code;
+  joinChecked = "";
+  checkJoin();
+  $("joinName").focus();
+};
+(() => { const m = location.hash.match(/join=([^&]+)/); if (m) { history.replaceState(null, "", location.pathname); setTimeout(() => window.bridgeJoin(decodeURIComponent(m[1])), 300); } })();
 $("listBtn").onclick = () => act($("listBtn"), "linkErr", async () => {
   try {
     const { computers, team } = await post("/api/link-list", { pin: $("pin").value });
@@ -763,10 +854,13 @@ const THEME_SWATCH = {
   blossom: "linear-gradient(135deg,#fdf1f4,#f6dde6 55%,#ff8cb4)",
 };
 let previewTheme = null;
+let previewGlass = null;
+const wallGlass = () => Boolean(S && S.glass && S.glass.enabled && S.glass.places.wallpaper !== false);
 function loadPreview() {
   const frame = $("previewFrame");
   const theme = S?.wallpaper?.theme || "aurora";
   frame.src = "/wallpaper?theme=" + encodeURIComponent(theme) + "&t=" + Date.now();
+  previewGlass = wallGlass();
   previewTheme = theme;
   scalePreview();
 }
@@ -783,7 +877,7 @@ function renderWallpaper(s) {
   $("wpApply").disabled = !w.enabled || w.busy;
   if (w.error && !$("wpErr").textContent) $("wpErr").textContent = w.error;
   $("themes").innerHTML = Object.entries(w.themes).map(([k, l]) => '<button class="theme" data-theme="' + k + '" aria-pressed="' + (k === w.theme) + '"><div class="sw" style="background:' + THEME_SWATCH[k] + '"></div><span>' + esc(l) + "</span></button>").join("");
-  if (view === "wallpaper" && previewTheme !== w.theme) loadPreview();
+  if (view === "wallpaper" && (previewTheme !== w.theme || previewGlass !== wallGlass())) loadPreview();
 }
 async function wpUpdate(patch, btn) {
   await act(btn, "wpErr", async () => { await post("/api/wallpaper", patch); });
@@ -830,6 +924,38 @@ $("resetBtn").onclick = () => act($("resetBtn"), "prefsErr", async () => {
   await post("/api/reset"); await refresh();
 });
 
+// ---------- Glass effect ----------
+/** The desktop app adds ?acrylic=1 when Windows can show the desktop through the window (Windows 11). */
+const ACRYLIC = new URLSearchParams(location.search).get("acrylic") === "1";
+function applyGlassClasses(g) {
+  const on = Boolean(g && g.enabled);
+  const p = (g && g.places) || {};
+  const b = document.body.classList;
+  b.toggle("glass-any", on);
+  for (const [cls, key] of [["g-window", "window"], ["g-side", "side"], ["g-cards", "cards"], ["g-setup", "setup"]]) b.toggle(cls, on && p[key] !== false && (key !== "window" || ACRYLIC));
+}
+const GLASS_HINTS = { window: ACRYLIC ? "The desktop shows through the window, blurred" : "Needs Windows 11; here a soft colored background is used instead", side: "The navigation on the left", cards: "Numbers, lists and settings", setup: "The screen for joining a team or signing in", wallpaper: "The cards on your desktop wallpaper (drawn again when changed)" };
+function renderGlass(s) {
+  const g = s.glass;
+  if (!g) return;
+  if (!keep("glassOn")) $("glassOn").checked = g.enabled;
+  $("glassPlaces").hidden = !g.enabled;
+  const box = $("glassPlaces");
+  if (!box.dataset.built) {
+    box.innerHTML = Object.entries(s.glassPlaces || {}).map(([k, l]) => '<label class="switch"><span><b>' + esc(l) + "</b><small>" + esc(GLASS_HINTS[k] || "") + '</small></span><input type="checkbox" data-glass="' + k + '"></label>').join("");
+    box.dataset.built = "1";
+    box.querySelectorAll("[data-glass]").forEach((i) => (i.onchange = () => glassUpdate({ places: { [i.dataset.glass]: i.checked } })));
+  }
+  box.querySelectorAll("[data-glass]").forEach((i) => { if (document.activeElement !== i) i.checked = g.places[i.dataset.glass] !== false; });
+}
+async function glassUpdate(patch) {
+  $("glassErr").textContent = "";
+  try { const d = await post("/api/glass", patch); if (S) S.glass = d.glass; applyGlassClasses(d.glass); } catch (e) { $("glassErr").textContent = e.message; }
+  await refresh();
+  if (view === "wallpaper") loadPreview();
+}
+$("glassOn").onchange = () => glassUpdate({ enabled: $("glassOn").checked });
+
 let wasInstalling = false;
 function renderUpdate(s) {
   const u = s.update;
@@ -856,6 +982,7 @@ $("updBtn").onclick = () => act($("updBtn"), null, async () => { await post("/ap
 function render() {
   const s = S;
   if (!s) return;
+  applyGlassClasses(s.glass);
   const setup = !s.paired || s.needsPairing || !s.folder;
   $("setup").hidden = !setup;
   $("app").hidden = setup;
@@ -880,7 +1007,7 @@ function render() {
   if (view === "activity") renderActivity(s);
   renderRecorder(s);
   if (view === "wallpaper") renderWallpaper(s);
-  if (view === "settings") renderSettings(s);
+  if (view === "settings") { renderSettings(s); renderGlass(s); }
 }
 
 let loadedVersion = null;

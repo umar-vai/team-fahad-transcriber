@@ -1,12 +1,21 @@
 {
   "name": "team-fahad-bridge",
-  "version": "1.4.3",
+  "productName": "TEAMCRIBER Bridge",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
-  "description": "Watches a folder on a PC, transcribes new audio files through transcribe.abdullahfahad.com and adds them to the team sheet.",
+  "main": "electron/main.js",
+  "description": "TEAMCRIBER Bridge desktop app: watches a folder on a PC, transcribes new audio files through transcribe.abdullahfahad.com and adds them to the team.",
   "scripts": {
-    "start": "node src/index.js",
+    "start": "electron .",
+    "core": "node src/index.js",
+    "stage": "node scripts/stage.mjs",
     "test": "node --test test/*.test.js"
   },
-  "engines": { "node": ">=22" }
+  "devDependencies": {
+    "electron": "45.7.0"
+  },
+  "engines": {
+    "node": ">=22"
+  }
 }

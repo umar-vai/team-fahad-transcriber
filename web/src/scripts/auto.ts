@@ -125,6 +125,24 @@ function renderSettings(data: any) {
   $("bridge-mode").innerHTML = boot.modes.map(([v, l]) => `<option value="${esc(v)}"${v === data.settings.mode ? " selected" : ""}>${esc(l)}</option>`).join("");
   $("bridge-language").innerHTML = boot.languages.map((n) => `<option${n === data.settings.language ? " selected" : ""}>${esc(n)}</option>`).join("");
   $("pin-state").textContent = data.pinSet ? "set (saving replaces it)" : "not set yet";
+  renderJoinCode(data.joinCode);
+}
+
+/** A join code with buttons to copy it or its link. */
+function codeBlock(view: { shown: string; link: string }) {
+  return `<span class="pairing-code">${esc(view.shown)}</span>
+    <span class="muted small-text join-link">${esc(view.link)}</span>
+    <div class="row">
+      <button class="btn ghost small" type="button" data-copy="${esc(view.shown)}">${icon("copy")}Copy code</button>
+      <button class="btn ghost small" type="button" data-copy="${esc(view.link)}">${icon("link")}Copy link</button>
+    </div>`;
+}
+
+function renderJoinCode(view: { shown: string; link: string } | null) {
+  $("join-code-box").innerHTML = view
+    ? `${codeBlock(view)}<div class="row"><button class="btn ghost small" type="button" id="join-code-new">${icon("refresh")}Make a new code</button><button class="btn ghost small danger" type="button" id="join-code-off">Turn off</button></div>
+       <p class="field-hint">Making a new code or turning it off does not remove computers that already joined.</p>`
+    : `<p class="muted small-text">No join code yet.</p><div class="row"><button class="btn" type="button" id="join-code-new">Make a join code</button></div>`;
 }
 
 function renderTeam(data: any) {
@@ -312,6 +330,43 @@ function initBridge() {
       toast((error as Error).message, "error");
     }
   });
+  document.addEventListener("click", async (e) => {
+    const copy = (e.target as HTMLElement).closest<HTMLElement>("[data-copy]");
+    if (copy) {
+      try {
+        await navigator.clipboard.writeText(copy.dataset.copy || "");
+        toast("Copied.");
+      } catch {
+        toast("Could not copy. Select the text and copy it by hand.", "error");
+      }
+      return;
+    }
+    const button = (e.target as HTMLElement).closest<HTMLButtonElement>("#join-code-new, #join-code-off");
+    if (!button) return;
+    const off = button.id === "join-code-off";
+    if (off && !confirm("Turn the join code off? New computers cannot join with it any more. Computers that already joined keep working.")) return;
+    if (!off && $("join-code-box").querySelector(".pairing-code") && !confirm("Make a new code? The old code stops working at once. Computers that already joined keep working.")) return;
+    button.disabled = true;
+    try {
+      const { joinCode } = await call("/api/bridge/devices", "POST", { action: off ? "join-code-off" : "join-code" });
+      renderJoinCode(joinCode);
+      toast(off ? "The join code is off." : "New join code ready. Send it or its link to your staff.");
+    } catch (error) {
+      button.disabled = false;
+      toast((error as Error).message, "error");
+    }
+  });
+  $("invite-make").addEventListener("click", async () => {
+    const box = $("invite-box");
+    try {
+      const { invite } = await call("/api/bridge/devices", "POST", { action: "invite" });
+      box.className = "notice info stack tight";
+      box.innerHTML = `<span>One-time code. It works for one computer until ${esc(when(invite.expiresAt))}.</span>${codeBlock(invite)}`;
+    } catch (error) {
+      box.className = "notice error";
+      box.textContent = (error as Error).message;
+    }
+  });
   $("bridge-add").addEventListener("click", async () => {
     const input = $<HTMLInputElement>("bridge-name");
     const name = input.value.trim();
@@ -319,7 +374,7 @@ function initBridge() {
     try {
       const { code, expiresAt } = await call("/api/bridge/devices", "POST", { name });
       box.className = "notice info";
-      box.innerHTML = `<div class="stack tight"><span>Pairing code for <b>${esc(name)}</b>. In the Bridge app choose <b>Pairing code</b> and type it within ${Math.round((expiresAt - Date.now()) / 60000)} minutes. It works once.</span><span class="pairing-code">${esc(code.slice(0, 4))}-${esc(code.slice(4))}</span></div>`;
+      box.innerHTML = `<div class="stack tight"><span>Pairing code for <b>${esc(name)}</b>. In the Bridge app open <b>More options, Pairing code</b> and type it within ${Math.round((expiresAt - Date.now()) / 60000)} minutes. It works once.</span><span class="pairing-code">${esc(code.slice(0, 4))}-${esc(code.slice(4))}</span></div>`;
       input.value = "";
     } catch (error) {
       box.className = "notice error";

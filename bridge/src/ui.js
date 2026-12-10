@@ -1,6 +1,6 @@
 /**
- * The local setup and status page at http://127.0.0.1:47821 (only this PC can open it).
- * Pair the PC with a code from the Auto page, choose the folder, see what is happening.
+ * The local page at http://127.0.0.1:47821 that the desktop app's window shows (only this PC can open it).
+ * Join a team with a join code or sign in with Google, choose the folder, see what is happening.
  */
 import http from "node:http";
 import os from "node:os";
@@ -9,6 +9,15 @@ import { Api } from "./api.js";
 import { log, recentLog } from "./log.js";
 import { VERSION } from "./paths.js";
 import { PAGE } from "./page.js";
+
+export const GLASS_PLACES = { window: "Window background", side: "Side bar", cards: "Cards and panels", setup: "Connect screen", wallpaper: "Wallpaper cards" };
+
+/** Glass settings with every place filled in. Off by default; turning it on starts with every place on. */
+export function glassConfig(raw) {
+  const places = {};
+  for (const key of Object.keys(GLASS_PLACES)) places[key] = raw?.places?.[key] !== false;
+  return { enabled: Boolean(raw?.enabled), places };
+}
 
 export const UI_PORT = Number(process.env.BRIDGE_PORT) || 47821;
 const STARTED_AT = Date.now();
@@ -61,7 +70,9 @@ function openInBrowser(url) {
   } catch {}
 }
 
-export function startUi(bridge, store, { port = UI_PORT, updater = null, stats = null, wallpaper = null, recorder = null, openUrl = openInBrowser } = {}) {
+export function startUi(bridge, store, { port = UI_PORT, updater = null, stats = null, wallpaper = null, recorder = null, openUrl = openInBrowser, pickFolder = browseFolder, onGlass = null } = {}) {
+  openUrl = openUrl || openInBrowser;
+  pickFolder = pickFolder || browseFolder;
   /** The "Sign in with Google" request that is waiting for approval on the website. */
   let pendingLogin = null;
   const api = new Api(store, VERSION);
@@ -90,7 +101,7 @@ export function startUi(bridge, store, { port = UI_PORT, updater = null, stats =
     const url = new URL(req.url, `http://${req.headers.host}`);
     if (req.method === "GET" && url.pathname === "/") return send(res, 200, PAGE, "text/html; charset=utf-8");
     // The wallpaper page: photographed by Edge for the desktop, and shown as a preview in the window.
-    if (req.method === "GET" && url.pathname === "/wallpaper" && wallpaper) return send(res, 200, wallpaper.html({ theme: url.searchParams.get("theme") || undefined }), "text/html; charset=utf-8");
+    if (req.method === "GET" && url.pathname === "/wallpaper" && wallpaper) return send(res, 200, wallpaper.html({ theme: url.searchParams.get("theme") || undefined, glass: url.searchParams.has("glass") ? url.searchParams.get("glass") === "1" : undefined }), "text/html; charset=utf-8");
     if (req.method === "GET" && url.pathname === "/api/status") {
       return send(res, 200, {
         version: VERSION,
@@ -117,6 +128,8 @@ export function startUi(bridge, store, { port = UI_PORT, updater = null, stats =
         me: stats ? stats.view() : null,
         wallpaper: wallpaper ? wallpaper.view() : null,
         recorder: recorder ? recorder.view() : null,
+        glass: glassConfig(store.config.glass),
+        glassPlaces: GLASS_PLACES,
         platform: process.platform,
         hostname: os.hostname(),
         startedAt: STARTED_AT,
@@ -138,6 +151,33 @@ export function startUi(bridge, store, { port = UI_PORT, updater = null, stats =
         stats?.clear();
         stats?.refresh({ force: true }).catch(() => {});
         return send(res, 200, { ok: true, name: result.name });
+      }
+      if (url.pathname === "/api/join-info") return send(res, 200, await api.joinInfo(String(body.code || "")));
+      if (url.pathname === "/api/join") {
+        const result = await api.join(String(body.code || ""), String(body.name || ""), Boolean(body.replace));
+        store.saveConfig({ token: result.token, deviceName: result.name, deviceKind: "team", account: "" });
+        bridge.remote = null;
+        bridge.status.needsPairing = false;
+        bridge.status.lastError = null;
+        bridge.lastBeat = 0;
+        bridge.nudge();
+        stats?.clear();
+        stats?.refresh({ force: true }).catch(() => {});
+        log(`Joined ${result.team} as "${result.name}"${result.replaced ? " (took the place of the computer with this name)" : ""}.`);
+        return send(res, 200, { ok: true, name: result.name, team: result.team, replaced: result.replaced });
+      }
+      if (url.pathname === "/api/glass") {
+        const before = glassConfig(store.config.glass);
+        const next = glassConfig({ enabled: body.enabled ?? before.enabled, places: { ...before.places, ...(body.places || {}) } });
+        store.saveConfig({ glass: next });
+        try {
+          onGlass?.(next);
+        } catch {}
+        // The desktop wallpaper is a picture: draw it again when its glass changes.
+        const wallBefore = before.enabled && before.places.wallpaper;
+        const wallNow = next.enabled && next.places.wallpaper;
+        if (wallpaper && wallBefore !== wallNow && wallpaper.config.enabled) wallpaper.apply().catch(() => {});
+        return send(res, 200, { glass: next });
       }
       if (url.pathname === "/api/link-list") return send(res, 200, await api.linkList(String(body.pin || "")));
       if (url.pathname === "/api/link") {
@@ -219,7 +259,7 @@ export function startUi(bridge, store, { port = UI_PORT, updater = null, stats =
         bridge.status.lastError = null;
         return send(res, 200, { ok: true });
       }
-      if (url.pathname === "/api/browse") return send(res, 200, await browseFolder());
+      if (url.pathname === "/api/browse") return send(res, 200, await pickFolder());
       if (url.pathname === "/api/me" && stats) return send(res, 200, await stats.refresh({ force: Boolean(body.force) }));
       if (url.pathname === "/api/settings") {
         if (body.autoUpdate !== undefined) store.saveConfig({ autoUpdate: Boolean(body.autoUpdate) });

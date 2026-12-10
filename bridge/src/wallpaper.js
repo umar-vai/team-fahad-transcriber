@@ -1,14 +1,13 @@
 /**
  * "My scores on the desktop": a wallpaper with this PC's rank, transcriptions for today, 7, 15 and 30 days and the
- * speaking scores. The picture is an HTML page from the local server, photographed by Microsoft Edge in headless mode
- * (Edge is part of Windows 10 and 11) at the screen's real size, then set as the desktop background. It is refreshed
- * 2 or 3 times a day. Turning it off puts the person's own wallpaper back.
+ * speaking scores. The picture is an HTML page drawn by the desktop app itself (an invisible window of its own
+ * Chromium engine, see electron/main.js) at the screen's real size, then set as the desktop background. No outside
+ * browser is used. It is refreshed 2 or 3 times a day. Turning it off puts the person's own wallpaper back.
  */
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { log } from "./log.js";
-import { findBrowsers } from "./browser.js";
 
 export const THEMES = {
   aurora: "Aurora (dark teal)",
@@ -69,7 +68,7 @@ function ring(label, value, color) {
 }
 
 /** The wallpaper page. Sized for the whole screen; the desktop icons' side (left) stays empty. */
-export function wallpaperHtml(data, { theme = "aurora", name = "", now = new Date(), times = 3 } = {}) {
+export function wallpaperHtml(data, { theme = "aurora", name = "", now = new Date(), times = 3, glass = false } = {}) {
   const periods = data?.periods || [];
   const by = Object.fromEntries(periods.map((p) => [p.key, p]));
   const week = by["7d"] || null;
@@ -133,7 +132,17 @@ export function wallpaperHtml(data, { theme = "aurora", name = "", now = new Dat
   .section { font-size:calc(15*var(--u)); letter-spacing:.12em; text-transform:uppercase; color:var(--muted); font-weight:700; margin-bottom:calc(14*var(--u)); }
   .note { font-size:calc(20*var(--u)); line-height:1.45; }
   .foot { margin-top:auto; font-size:calc(15*var(--u)); color:var(--muted); display:flex; justify-content:space-between; }
-</style></head><body class="${esc(THEMES[theme] ? theme : "aurora")}"><div class="wrap">
+  /* Glass cards: frosted panels over soft shapes, so the blur and the bright rim are visible. */
+  .orbs { position:absolute; inset:0; pointer-events:none; overflow:hidden; }
+  .orbs i { position:absolute; border-radius:50%; filter:blur(calc(6*var(--u))); opacity:.9; }
+  .orbs i:nth-child(1) { width:calc(520*var(--u)); height:calc(520*var(--u)); right:calc(420*var(--u)); top:calc(120*var(--u)); background:radial-gradient(circle at 30% 30%, var(--accent), transparent 68%); }
+  .orbs i:nth-child(2) { width:calc(440*var(--u)); height:calc(440*var(--u)); right:calc(-60*var(--u)); top:calc(430*var(--u)); background:radial-gradient(circle at 40% 40%, var(--glow2), transparent 70%); }
+  .orbs i:nth-child(3) { width:calc(360*var(--u)); height:calc(360*var(--u)); right:calc(300*var(--u)); bottom:calc(-80*var(--u)); background:radial-gradient(circle at 50% 50%, var(--glow3), transparent 70%); }
+  .glass .card, .glass .tile { background:linear-gradient(135deg, rgba(255,255,255,.16), rgba(255,255,255,.05)); border:1px solid rgba(255,255,255,.28);
+    -webkit-backdrop-filter:blur(calc(28*var(--u))) saturate(160%); backdrop-filter:blur(calc(28*var(--u))) saturate(160%);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.45), inset 0 -1px 0 rgba(255,255,255,.08), 0 calc(24*var(--u)) calc(70*var(--u)) rgba(0,0,0,.22); }
+  .glass.daylight .card, .glass.daylight .tile, .glass.blossom .card, .glass.blossom .tile { background:linear-gradient(135deg, rgba(255,255,255,.62), rgba(255,255,255,.3)); border-color:rgba(255,255,255,.8); }
+</style></head><body class="${esc(THEMES[theme] ? theme : "aurora")}${glass ? " glass" : ""}">${glass ? '<div class="orbs"><i></i><i></i><i></i></div>' : ""}<div class="wrap">
   <div class="brand"><i></i>TEAMCRIBER${data?.team ? ` · ${esc(data.team)}` : ""}</div>
   <div class="card">
     <div class="hero">
@@ -191,8 +200,11 @@ Set-ItemProperty 'HKCU:\Control Panel\Desktop' -Name TileWallpaper -Value $env:T
 if ([TfWp]::SystemParametersInfo(20, 0, $env:TF_FILE, 3) -eq 0) { throw 'Windows did not accept the wallpaper.' }`;
 
 export class Wallpaper {
-  constructor(store, stats, { port, platform = process.platform } = {}) {
+  constructor(store, stats, { port, platform = process.platform, render = null, screenSize = null } = {}) {
     this.store = store;
+    /** render({ url, width, height, file }) draws the page to a PNG (the desktop app). screenSize() -> { width, height }. */
+    this.render = render;
+    this.screenSize = screenSize;
     this.stats = stats;
     this.port = port;
     this.platform = platform;
@@ -225,7 +237,8 @@ export class Wallpaper {
 
   html(options = {}) {
     const c = this.config;
-    return wallpaperHtml(this.stats.data, { theme: options.theme || c.theme, times: c.timesPerDay, name: this.store.config.deviceName });
+    const glass = options.glass !== undefined ? options.glass : glassOn(this.store.config.glass, "wallpaper");
+    return wallpaperHtml(this.stats.data, { theme: options.theme || c.theme, times: c.timesPerDay, name: this.store.config.deviceName, glass });
   }
 
   start() {
@@ -295,36 +308,24 @@ export class Wallpaper {
     for (const name of fs.existsSync(this.dir) ? fs.readdirSync(this.dir) : []) if (name.startsWith("scores-")) fs.rmSync(path.join(this.dir, name), { force: true });
   }
 
-  /** Photographs the wallpaper page with a Chromium browser at the screen's size and sets it as the desktop background. */
+  /** Draws the wallpaper page at the screen's size (desktop app) and sets it as the desktop background. */
   async apply() {
     if (this.platform !== "win32") throw new Error("The wallpaper works on Windows only.");
     if (this.state.busy) return this.view();
     this.state.busy = true;
     this.state.error = null;
     try {
-      const browsers = findBrowsers();
-      if (!browsers.length) throw new Error("No Chromium browser (Edge, Chrome, Brave, Vivaldi, Opera, Dia) was found on this PC, so the wallpaper cannot be drawn.");
-      let [width, height] = (await powershell(SCREEN_PS).catch(() => "1920x1080")).split("x").map((n) => parseInt(n, 10));
+      if (!this.render) throw new Error("The wallpaper is drawn by the desktop app. Open TEAMCRIBER Bridge from the Start menu.");
+      let { width, height } = (await Promise.resolve(this.screenSize?.()).catch(() => null)) || {};
+      if (!(width >= 640 && height >= 480)) {
+        [width, height] = (await powershell(SCREEN_PS).catch(() => "1920x1080")).split("x").map((n) => parseInt(n, 10));
+      }
       if (!(width >= 640 && height >= 480)) [width, height] = [1920, 1080];
       fs.mkdirSync(this.dir, { recursive: true });
       // A new file name each time: Windows keeps showing a cached picture when the same path is set again.
       const file = path.join(this.dir, `scores-${Date.now()}.png`);
-      const draw = (browser) => new Promise((resolve, reject) => {
-        const child = spawn(browser, [
-          "--headless=new", "--disable-gpu", "--hide-scrollbars", "--mute-audio", "--no-first-run", "--no-default-browser-check",
-          "--disable-extensions", "--force-device-scale-factor=1", `--user-data-dir=${path.join(this.dir, "browser")}`,
-          `--window-size=${width},${height}`, `--screenshot=${file}`, `http://127.0.0.1:${this.port}/wallpaper`,
-        ], { windowsHide: true, stdio: "ignore" });
-        const timer = setTimeout(() => child.kill(), 60_000);
-        child.on("error", (e) => (clearTimeout(timer), reject(e)));
-        child.on("close", () => (clearTimeout(timer), resolve()));
-      });
-      const drawn = () => fs.existsSync(file) && fs.statSync(file).size >= 5000;
-      for (const browser of browsers) {
-        await draw(browser).catch(() => {});
-        if (drawn()) break;
-      }
-      if (!drawn()) throw new Error("The browser could not draw the wallpaper.");
+      await this.render({ url: `http://127.0.0.1:${this.port}/wallpaper`, width, height, file });
+      if (!fs.existsSync(file) || fs.statSync(file).size < 5000) throw new Error("The wallpaper picture could not be drawn.");
       await powershell(SET_PS, { TF_FILE: file, TF_STYLE: "10", TF_TILE: "0" });
       for (const name of fs.readdirSync(this.dir)) if (name.startsWith("scores-") && path.join(this.dir, name) !== file) fs.rmSync(path.join(this.dir, name), { force: true });
       this.save({ lastAppliedAt: Date.now() });
@@ -339,4 +340,9 @@ export class Wallpaper {
     }
     return this.view();
   }
+}
+
+/** Whether glass is on for one place of the app (the master switch and that place's own switch). */
+export function glassOn(glass, place) {
+  return Boolean(glass?.enabled && glass?.places?.[place] !== false);
 }

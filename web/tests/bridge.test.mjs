@@ -3,13 +3,13 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
 import { env } from "./stubs/cloudflare-workers.mjs";
-import { knownName, approveLogin, authDevice, completeFile, deviceView, leaveDevice, loginRequestInfo, pollLogin, saveDevicePrefs, settingsFor, startLogin, createPairingCode, failFile, knownFingerprints, linkChoices, linkDevice, normalizeCode, redeemPairingCode, setLinkPin } from "../src/lib/bridge.ts";
+import { knownName, approveLogin, authDevice, completeFile, deviceView, leaveDevice, loginRequestInfo, pollLogin, saveDevicePrefs, settingsFor, startLogin, createPairingCode, failFile, knownFingerprints, linkChoices, linkDevice, normalizeCode, redeemPairingCode, setLinkPin, joinCodeFrom, joinInfo, joinWithCode, makeInviteCode, makeTeamJoinCode, removeTeamJoinCode, teamJoinCode } from "../src/lib/bridge.ts";
 
 /** A tiny D1 look-alike on node:sqlite. */
 function fakeD1() {
   const db = new DatabaseSync(":memory:");
   db.exec("PRAGMA foreign_keys = ON");
-  for (const file of ["0001_init", "0002_drive_batches", "0003_auto_drive", "0004_auto_notion_toggle", "0005_auto_dashboard", "0006_bridge", "0007_bridge_link", "0008_bridge_personal", "0009_drive_accounts", "0010_workspaces", "0011_plans", "0012_bridge_analytics"]) db.exec(readFileSync(new URL(`../migrations/${file}.sql`, import.meta.url), "utf8"));
+  for (const file of ["0001_init", "0002_drive_batches", "0003_auto_drive", "0004_auto_notion_toggle", "0005_auto_dashboard", "0006_bridge", "0007_bridge_link", "0008_bridge_personal", "0009_drive_accounts", "0010_workspaces", "0011_plans", "0012_bridge_analytics", "0013_join_codes"]) db.exec(readFileSync(new URL(`../migrations/${file}.sql`, import.meta.url), "utf8"));
   const wrap = (sql, args = []) => ({
     bind: (...values) => wrap(sql, values),
     run: async () => ({ meta: { changes: Number(db.prepare(sql).run(...args).changes) } }),
@@ -291,4 +291,66 @@ test("teams are kept apart: each PIN only lists its own team's computers, and te
   const row = d1.db.prepare("SELECT workspace_id FROM transcriptions").get();
   assert.equal(row.workspace_id, "cust");
   void own;
+});
+
+test("a team join code lets many PCs join that team, until a manager makes a new one or turns it off", async () => {
+  const d1 = setup();
+  const { code } = await makeTeamJoinCode("team-fahad", "u1");
+  assert.match(code, /^[A-HJ-NP-Z2-9]{10}$/);
+  assert.equal(await teamJoinCode("team-fahad"), code);
+  // The app accepts the code with a dash, in small letters, or the whole link.
+  assert.deepEqual(await joinInfo(`${code.slice(0, 5).toLowerCase()}-${code.slice(5)}`), { team: "Team Fahad", once: false });
+  assert.equal(joinCodeFrom(`https://transcribe.abdullahfahad.com/bridge/join?code=${code}`), code);
+  assert.equal(joinCodeFrom(`teamcriber://join?code=${code}`), code);
+
+  const a = await joinWithCode(code, "Rahim");
+  const b = await joinWithCode(`https://x/bridge/join?code=${code}`, "Karim");
+  assert.equal(a.team, "Team Fahad");
+  const rows = d1.db.prepare("SELECT name, kind, workspace_id, user_id FROM bridge_devices ORDER BY name").all();
+  assert.deepEqual(rows.map((r) => [r.name, r.kind, r.workspace_id, r.user_id]), [["Karim", "team", "team-fahad", "u1"], ["Rahim", "team", "team-fahad", "u1"]]);
+  const device = await authDevice(new Request("https://x", { headers: { authorization: `Bearer ${b.token}` } }));
+  assert.equal(device.name, "Karim");
+
+  // A taken name needs "replace": the new PC then takes that computer's place and the old token stops working.
+  await assert.rejects(() => joinWithCode(code, "rahim"), /already has a computer called "Rahim"/);
+  const again = await joinWithCode(code, "rahim", true);
+  assert.equal(again.replaced, true);
+  assert.equal(again.deviceId, a.deviceId);
+  await assert.rejects(() => authDevice(new Request("https://x", { headers: { authorization: `Bearer ${a.token}` } })), /removed/);
+
+  const fresh = await makeTeamJoinCode("team-fahad", "u1");
+  await assert.rejects(() => joinWithCode(code, "Old code"), /wrong, was turned off or has expired/);
+  await removeTeamJoinCode("team-fahad");
+  await assert.rejects(() => joinInfo(fresh.code), /wrong, was turned off/);
+  // PCs that joined before keep working.
+  assert.equal((await authDevice(new Request("https://x", { headers: { authorization: `Bearer ${b.token}` } }))).name, "Karim");
+});
+
+test("a one-time join code works for one PC within 24 hours", async () => {
+  const d1 = setup();
+  const { code, expiresAt } = await makeInviteCode("team-fahad", "u1");
+  assert.ok(expiresAt - Date.now() > 23 * 3600_000);
+  assert.deepEqual(await joinInfo(code), { team: "Team Fahad", once: true });
+  // A refused name does not use the code up.
+  await assert.rejects(() => joinWithCode(code, "x"), /at least 2 characters/);
+  const joined = await joinWithCode(code, "PC-07");
+  assert.equal(joined.name, "PC-07");
+  await assert.rejects(() => joinWithCode(code, "PC-08"), /wrong, was turned off or has expired/);
+  const late = await makeInviteCode("team-fahad", "u1");
+  d1.db.prepare("UPDATE bridge_invites SET expires_at = 1").run();
+  await assert.rejects(() => joinWithCode(late.code, "PC-09"), /expired/);
+  // Only a hash of a one-time code is stored.
+  assert.equal(d1.db.prepare("SELECT COUNT(*) AS n FROM bridge_invites WHERE code_hash = ?").get(late.code).n, 0);
+});
+
+test("wrong join codes are counted and lock joining for a while; a team without Bridge PCs cannot be joined", async () => {
+  const d1 = setup();
+  await assert.rejects(() => joinInfo("ABC"), /10 letters and numbers/);
+  for (let i = 0; i < 7; i++) await assert.rejects(() => joinInfo("ABCDE23456"), /wrong/);
+  await assert.rejects(() => joinInfo("ABCDE23456"), /Too many wrong codes/);
+  const { code } = await makeTeamJoinCode("team-fahad", "u1");
+  await assert.rejects(() => joinInfo(code), /Too many wrong codes/);
+  d1.db.prepare("UPDATE bridge_settings SET link_locked_until = 0").run();
+  d1.db.prepare("UPDATE workspaces SET feature_bridge = 0").run();
+  await assert.rejects(() => joinWithCode(code, "Rahim"), /switched off/);
 });

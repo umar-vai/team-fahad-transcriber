@@ -49,6 +49,16 @@ export class Api {
     return this.call("/api/bridge/pair", { auth: false, headers: { "content-type": "application/json" }, body: JSON.stringify({ code }) });
   }
 
+  /** The team a join code (or join link) belongs to, shown before joining. */
+  joinInfo(code) {
+    return this.call("/api/bridge/join", { auth: false, headers: { "content-type": "application/json" }, body: JSON.stringify({ code }), timeoutMs: 20_000 });
+  }
+
+  /** Join that team as a new computer with this name (replace: take the place of the team's computer with this name). */
+  join(code, name, replace = false) {
+    return this.call("/api/bridge/join", { auth: false, headers: { "content-type": "application/json" }, body: JSON.stringify({ code, name, replace }), timeoutMs: 20_000 });
+  }
+
   /** The computers this PC may take over (needs the team PIN). */
   linkList(pin) {
     return this.call("/api/bridge/link", { auth: false, headers: { "content-type": "application/json" }, body: JSON.stringify({ pin }) });
