@@ -19,6 +19,10 @@ declare namespace Cloudflare {
     /** Forwards Gemini requests from North America when Gemini refuses the server's location. */
     GEMINI_RELAY?: DurableObjectNamespace<import("./lib/geminirelay").GeminiRelay>;
     APP_NAME: string;
+    /** Optional: wss:// address of the Python live speech server (live-stt/). */
+    LIVE_STT_URL?: string;
+    /** Optional: secret shared with live-stt/ to sign short-lived tokens. */
+    LIVE_STT_SECRET?: string;
     /** Optional: shown on the public About page under Contact. */
     CONTACT_EMAIL?: string;
     CONTACT_PHONE?: string;

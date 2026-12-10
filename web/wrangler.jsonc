@@ -45,6 +45,9 @@
   //   GEMINI_API_KEYS       one or more Gemini keys, comma or newline separated
   //   GOOGLE_CLIENT_ID      Google OAuth client for login
   //   GOOGLE_CLIENT_SECRET
+  // Optional, for streaming live voice through the Python server in ../live-stt:
+  //   LIVE_STT_URL                  wss:// address of that server (for example wss://live.example.com/ws)
+  //   LIVE_STT_SECRET               same secret as the server's LIVE_STT_SECRET
   // Optional, for Google Drive folder batches:
   //   NOTION_TOKEN                  Notion internal integration secret
   //   NOTION_PARENT_PAGE_ID         Notion page (link or id) that holds one page per folder
