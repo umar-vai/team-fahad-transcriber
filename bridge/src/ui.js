@@ -19,6 +19,19 @@ export function glassConfig(raw) {
   return { enabled: Boolean(raw?.enabled), places };
 }
 
+/** The list of finished files this PC keeps itself, shaped like the website's history (used when offline). */
+export function localHistory(store, { q, before } = {}) {
+  const term = String(q || "").trim().toLowerCase();
+  const limit = 50;
+  const all = Object.entries(store.ledger)
+    .filter(([, v]) => v.state === "done" || v.state === "failed")
+    .map(([file, v]) => ({ fingerprint: v.fingerprint || "", name: file.split(/[\\/]/).pop(), status: v.state, error: v.error || null, createdAt: v.at || 0, local: true }))
+    .filter((f) => !term || f.name.toLowerCase().includes(term))
+    .sort((a, b) => b.createdAt - a.createdAt);
+  const from = Number(before) > 0 ? all.filter((f) => f.createdAt < Number(before)) : all;
+  return { files: from.slice(0, limit), more: from.length > limit, total: all.length };
+}
+
 export const UI_PORT = Number(process.env.BRIDGE_PORT) || 47821;
 const STARTED_AT = Date.now();
 
@@ -275,6 +288,16 @@ export function startUi(bridge, store, { port = UI_PORT, updater = null, stats =
         recorder.command(String(body.cmd || ""));
         return send(res, 200, { ok: true });
       }
+      if (url.pathname === "/api/history") {
+        try {
+          return send(res, 200, await api.files({ q: body.q, before: body.before, limit: body.limit }));
+        } catch (error) {
+          // Offline: show what this PC remembers (names and Done or Failed, no transcripts) instead of an error.
+          if (error.status !== 0) throw error;
+          return send(res, 200, { offline: true, ...localHistory(store, body) });
+        }
+      }
+      if (url.pathname === "/api/history/file") return send(res, 200, await api.files({ fingerprint: String(body.fingerprint || "") }));
       if (url.pathname === "/api/retry") return send(res, 200, { count: bridge.retryFailed() });
       return send(res, 404, { error: "Not found." });
     } catch (error) {

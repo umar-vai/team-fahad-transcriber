@@ -189,6 +189,22 @@
   details.log summary { cursor: pointer; padding: 16px 20px; font-weight: 650; list-style: none; display: flex; justify-content: space-between; }
   details.log pre { margin: 0; padding: 14px 20px 18px; border-top: 1px solid var(--line); font: 12px/1.55 ui-monospace, Consolas, monospace; white-space: pre-wrap; word-break: break-word; max-height: 300px; overflow: auto; color: var(--muted); }
   .empty { padding: 28px 20px; text-align: center; color: var(--muted); }
+  .ic-round.work { background: var(--info-soft); color: var(--info); }
+  .ic-round.wait { background: var(--warn-soft); color: var(--warn); }
+  .list button.item { width: 100%; border: 0; border-top: 1px solid var(--line); background: transparent; text-align: left; cursor: pointer; font: inherit; color: inherit; }
+  .list button.item:first-child { border-top: 0; }
+  .list button.item:hover { background: var(--surface-2); }
+  .list .item .side-meta { flex: none; text-align: right; font-size: 12.5px; color: var(--muted); }
+  .hist-tools { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .hist-tools input { width: 240px; height: 34px; }
+  .modal { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; padding: 24px; background: rgba(5,10,12,.45); }
+  .modal .sheet { width: min(860px, 100%); max-height: 100%; display: flex; flex-direction: column; overflow: hidden; }
+  .modal .sheet .card-head { flex-wrap: wrap; }
+  .modal .sheet .meta { display: flex; flex-wrap: wrap; gap: 6px 16px; padding: 12px 20px; border-bottom: 1px solid var(--line); font-size: 12.5px; color: var(--muted); }
+  .modal .sheet .text { padding: 18px 20px; overflow: auto; white-space: pre-wrap; word-break: break-word; line-height: 1.7; font-size: 14.5px; user-select: text; }
+  .modal .sheet .text .seg-line { display: block; margin-bottom: 6px; }
+  .modal .sheet .text .seg-line b { color: var(--accent-text); font-weight: 650; }
+  .modal .sheet .text .seg-line small { color: var(--muted); margin-right: 8px; font-variant-numeric: tabular-nums; }
 
   /* Recorder */
   .island-demo { height: 132px; border-radius: 14px; position: relative; overflow: hidden; display: grid; place-items: start center; padding-top: 18px;
@@ -255,6 +271,20 @@
 <body>
 <div class="glass-backdrop" aria-hidden="true"><i></i><i></i><i></i></div>
 <div class="tip-box" id="tip"></div>
+<div class="modal" id="histModal" hidden>
+  <div class="card sheet" role="dialog" aria-modal="true" aria-labelledby="hmTitle">
+    <div class="card-head">
+      <h2 id="hmTitle" style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1"></h2>
+      <div class="row">
+        <button class="btn ghost small" id="hmCopy"><span data-icon="file"></span>Copy</button>
+        <button class="btn ghost small" id="hmSave"><span data-icon="download"></span>Save .txt</button>
+        <button class="btn quiet small" id="hmClose" aria-label="Close"><span data-icon="x"></span></button>
+      </div>
+    </div>
+    <div class="meta" id="hmMeta"></div>
+    <div class="text" id="hmText"></div>
+  </div>
+</div>
 
 <!-- ============ Setup: connect this computer, then choose the folder ============ -->
 <div class="setup" id="setup" hidden>
@@ -335,6 +365,7 @@
     <nav class="nav" id="nav">
       <button data-view="overview" aria-current="true"><span data-icon="home"></span><span>Overview</span></button>
       <button data-view="activity"><span data-icon="list"></span><span>Activity</span></button>
+      <button data-view="history"><span data-icon="file"></span><span>History</span></button>
       <button data-view="recorder"><span data-icon="mic"></span><span>Mic recorder</span><i class="dot" id="navRec" hidden></i></button>
       <button data-view="wallpaper"><span data-icon="image"></span><span>Wallpaper</span></button>
       <button data-view="settings"><span data-icon="settings"></span><span>Settings</span></button>
@@ -416,6 +447,28 @@
           <div class="list" id="doneList"></div>
         </div>
         <details class="card log"><summary>Technical log <span class="muted small">for support</span></summary><pre id="log"></pre></details>
+      </section>
+
+      <!-- History -->
+      <section class="stack" data-view-panel="history" hidden>
+        <div class="top"><div><h1>History</h1><p>Every file this computer has sent: the file name, when, and the full transcript.</p></div></div>
+        <div class="notice warn" id="histOffline" hidden><span data-icon="wifi-off"></span><span>Offline: showing the list this computer keeps. Transcripts open again when the internet is back.</span></div>
+        <div class="card" id="histNowCard" hidden>
+          <div class="card-head"><h2>In progress</h2><span class="muted small" id="histNowCount"></span></div>
+          <div class="list" id="histNow"></div>
+        </div>
+        <div class="card">
+          <div class="card-head">
+            <h2>Transcribed files <span class="muted small" id="histTotal"></span></h2>
+            <div class="hist-tools">
+              <input type="text" id="histSearch" placeholder="Search by file name" autocomplete="off">
+              <button class="btn ghost small" id="histReload"><span data-icon="refresh"></span>Refresh</button>
+            </div>
+          </div>
+          <div class="list" id="histList"><div class="empty">Loading…</div></div>
+          <div class="card-body" id="histMoreBox" hidden style="text-align:center"><button class="btn ghost small" id="histMore">Show older files</button></div>
+          <div class="err" id="histErr" style="padding:0 20px 16px"></div>
+        </div>
       </section>
 
       <!-- Recorder -->
@@ -682,6 +735,7 @@ function go(v) {
   document.querySelectorAll("[data-view-panel]").forEach((p) => (p.hidden = p.dataset.viewPanel !== v));
   if (v === "wallpaper") loadPreview();
   if (v === "overview") post("/api/me").catch(() => {});
+  if (v === "history") loadHistory(false);
   render();
 }
 document.querySelectorAll("#nav button").forEach((b) => (b.onclick = () => go(b.dataset.view)));
@@ -797,6 +851,113 @@ function renderActivity(s) {
     : '<div class="empty">Files finished since the Bridge started appear here.</div>';
   if (!$("log").matches(":hover")) $("log").textContent = s.log.join("\n");
 }
+
+// ---------- History ----------
+const H = { files: [], more: false, total: 0, q: "", loading: false, offline: false, loadedFor: null, open: null };
+const fullDate = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit" });
+const hlen = (sec) => { if (!sec) return ""; const t = Math.round(sec); const h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), x = t % 60; return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(x).padStart(2, "0"); };
+async function loadHistory(more) {
+  if (H.loading) return;
+  H.loading = true;
+  $("histErr").textContent = "";
+  const q = $("histSearch").value.trim();
+  try {
+    const before = more && H.files.length ? H.files[H.files.length - 1].createdAt : undefined;
+    const d = await post("/api/history", { q, before });
+    if (q !== $("histSearch").value.trim()) return;
+    H.files = more ? H.files.concat(d.files) : d.files;
+    H.more = d.more; H.total = d.total; H.offline = Boolean(d.offline); H.q = q;
+    H.loadedFor = S ? S.doneCount + ":" + (S.lastDone?.[0]?.at || 0) : null;
+    renderHistoryList();
+  } catch (e) {
+    $("histErr").textContent = e.message;
+    if (!H.files.length) $("histList").innerHTML = '<div class="empty">The history could not be loaded.</div>';
+  } finally { H.loading = false; }
+}
+function renderHistoryList() {
+  $("histOffline").hidden = !H.offline;
+  $("histTotal").textContent = H.total ? "· " + num(H.total) + (H.q ? " found" : "") : "";
+  $("histMoreBox").hidden = !H.more;
+  $("histList").innerHTML = H.files.length ? H.files.map((f, i) => {
+    const ok = f.status === "done";
+    const sub = [f.day ? dayFmt.format(new Date(f.day + "T00:00:00Z")) : "", hlen(f.duration), ok && f.words ? num(f.words) + " words" : "", f.source === "recorder" ? "Mic recorder" : ""].filter(Boolean).join(" · ");
+    return '<button class="item" data-i="' + i + '"' + (f.local ? ' disabled title="Opens when the computer is online"' : "") + '><span class="ic-round ' + (ok ? "good" : "bad") + '">' + svg(ok ? "check" : "x") + '</span><div class="grow"><div class="t">' + esc(f.name) + '</div><div class="muted small">' +
+      esc(ok ? sub || "Transcribed" : "Failed: " + (f.error || "could not be transcribed")) + '</div></div><div class="side-meta">' + (f.createdAt ? esc(fullDate.format(new Date(f.createdAt))) : "") + (f.score !== null && f.score !== undefined ? "<br>Score " + f.score : "") + "</div></button>";
+  }).join("") : '<div class="empty">' + (H.q ? "No file matches \u201c" + esc(H.q) + "\u201d." : "No files yet. Files this computer transcribes appear here with their transcript.") + "</div>";
+}
+function renderHistoryNow(s) {
+  const rows = [];
+  if (s.current) rows.push('<div class="item"><span class="ic-round work">' + svg("refresh") + '</span><div class="grow"><div class="t">' + esc(s.current) + '</div><div class="muted small">Transcribing · ' + esc(s.detail || "Starting") + '</div></div><span class="pill work">Processing</span></div>');
+  for (const f of s.waitingFiles || []) {
+    if (f.name === s.current) continue;
+    const later = f.retryAt && f.retryAt > Date.now();
+    rows.push('<div class="item"><span class="ic-round wait">' + svg("file") + '</span><div class="grow"><div class="t">' + esc(f.name) + '</div><div class="muted small">' +
+      (later ? "Will try again at " + esc(clock.format(new Date(f.retryAt))) : s.connection === "offline" ? "Waiting for the internet" : "Waiting in line") + '</div></div><span class="pill warn">' + (later ? "Retry later" : "In line") + "</span></div>");
+  }
+  $("histNowCard").hidden = !rows.length;
+  $("histNowCount").textContent = rows.length ? num(rows.length) + (rows.length === 1 ? " file" : " files") : "";
+  $("histNow").innerHTML = rows.join("");
+  // A file just finished: show it in the list without a click.
+  const mark = s.doneCount + ":" + (s.lastDone?.[0]?.at || 0);
+  if (H.loadedFor !== null && H.loadedFor !== mark && !H.loading && !$("histSearch").value.trim()) loadHistory(false);
+}
+let histTimer = null;
+$("histSearch").oninput = () => { clearTimeout(histTimer); histTimer = setTimeout(() => loadHistory(false), 350); };
+$("histReload").onclick = () => act($("histReload"), "histErr", () => loadHistory(false));
+$("histMore").onclick = () => act($("histMore"), "histErr", () => loadHistory(true));
+$("histList").onclick = (e) => { const b = e.target.closest("[data-i]"); if (b && !b.disabled) openFile(H.files[Number(b.dataset.i)]); };
+function transcriptText(d) {
+  if (d.transcript) return d.transcript;
+  return (d.segments || []).map((x) => (x.speaker ? x.speaker + ": " : "") + (x.text || "")).join("\n");
+}
+async function openFile(f) {
+  H.open = { ...f, transcript: "" };
+  $("hmTitle").textContent = f.name;
+  $("hmMeta").textContent = "";
+  $("hmText").textContent = "Loading the transcript…";
+  $("histModal").hidden = false;
+  try {
+    const d = await post("/api/history/file", { fingerprint: f.fingerprint });
+    if (H.open?.fingerprint !== f.fingerprint) return;
+    H.open = d;
+    const sc = d.scores || {};
+    $("hmMeta").innerHTML = [
+      d.status === "done" ? '<span class="pill good">Transcribed</span>' : '<span class="pill bad">Failed</span>',
+      d.createdAt ? "Sent " + esc(fullDate.format(new Date(d.createdAt))) : "",
+      d.day ? "Recorded " + esc(dayFmt.format(new Date(d.day + "T00:00:00Z"))) : "",
+      d.duration ? "Length " + esc(hlen(d.duration)) : "",
+      d.words ? num(d.words) + " words" : "",
+      d.language ? esc(d.language) : "",
+      sc.overall !== null && sc.overall !== undefined ? "Score " + sc.overall + " (fluency " + (sc.fluency ?? "-") + ", proficiency " + (sc.proficiency ?? "-") + ", professional " + (sc.professionalism ?? "-") + ")" : "",
+    ].filter(Boolean).map((x) => "<span>" + x + "</span>").join("");
+    if (d.status !== "done") { $("hmText").textContent = "This file could not be transcribed: " + (d.error || "unknown reason") + "."; return; }
+    const segs = (d.segments || []).filter((x) => x && x.text);
+    if (segs.length && segs.some((x) => x.speaker || x.start !== undefined)) {
+      $("hmText").innerHTML = segs.map((x) => '<span class="seg-line">' + (x.start !== undefined && x.start !== null ? "<small>" + esc(hlen(Number(x.start)) || "0:00") + "</small>" : "") + (x.speaker ? "<b>" + esc(x.speaker) + ":</b> " : "") + esc(x.text) + "</span>").join("");
+    } else $("hmText").textContent = transcriptText(d) || "(empty transcript)";
+  } catch (e) { $("hmText").textContent = e.message; }
+}
+function closeFile() { $("histModal").hidden = true; H.open = null; }
+$("hmClose").onclick = closeFile;
+$("histModal").onclick = (e) => { if (e.target === $("histModal")) closeFile(); };
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("histModal").hidden) closeFile(); });
+$("hmCopy").onclick = async () => {
+  const text = H.open ? transcriptText(H.open) : "";
+  if (!text) return;
+  try { await navigator.clipboard.writeText(text); } catch {
+    const t = document.createElement("textarea"); t.value = text; document.body.appendChild(t); t.select(); document.execCommand("copy"); t.remove();
+  }
+  const b = $("hmCopy"); const was = b.innerHTML; b.innerHTML = svg("check") + "Copied"; setTimeout(() => (b.innerHTML = was), 1500);
+};
+$("hmSave").onclick = () => {
+  const text = H.open ? transcriptText(H.open) : "";
+  if (!text) return;
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob(["\ufeff" + text], { type: "text/plain;charset=utf-8" }));
+  a.download = String(H.open.name || "transcript").replace(/\.[^.]+$/, "") + ".txt";
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+};
 
 const ACTION_DEFAULTS = { toggle: "Start or stop recording", pause: "Pause or resume", open: "Open the Bridge window", none: "Do nothing" };
 function renderRecorder(s) {
@@ -1005,6 +1166,7 @@ function render() {
   renderUpdate(s);
   if (view === "overview") renderOverview(s);
   if (view === "activity") renderActivity(s);
+  if (view === "history") renderHistoryNow(s);
   renderRecorder(s);
   if (view === "wallpaper") renderWallpaper(s);
   if (view === "settings") { renderSettings(s); renderGlass(s); }

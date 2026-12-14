@@ -41,10 +41,11 @@ The **mic island** at the top of the screen is always glass, for everyone.
 
 ## The app window
 
-The window has five pages, in simple English:
+The window has six pages, in simple English:
 
 - **Overview:** this PC's numbers for Today, 7, 15 and 30 days (transcribed, files sent, audio and video, audio length, failed), its **rank in the company** (for example #3 of 18), the three speaking scores (fluency, proficiency, professionalism, 0 to 100, scored by Gemini from each transcript) with a tip, and a 30-day chart. Rank score = 50% speaking quality + 50% workload (calls and minutes), so both quality and effort count.
 - **Activity:** the file being transcribed, the queue, finished and failed files, and the technical log.
+- **History:** every file this PC has sent, newest first: the file name, when it was sent, the recording date, length, words and score, and whether it was transcribed or failed (with the reason). Click a file to read its **full transcript**, copy it or save it as a .txt file. Files being transcribed right now and files waiting in line are shown at the top. Search by file name. The list comes from the website (`/api/bridge/files`), so it also shows files sent before this version and survives a reinstall; a PC only ever sees its own files. Offline, the list this PC keeps is shown (names only).
 - **Mic recorder:** shows a small glass "island" at the top middle of the screen that records the microphone **and** the computer's sound (both sides of an online call). One click starts or stops, a double click pauses (both can be changed). It stays on screen when the window is closed and moves with the Bridge in the tray. Recordings are saved as MP3 named `Mic recording <date time>.mp3`, by default into the watched folder, so they are transcribed and scored automatically. Program: `bridge/island/Island.cs` (WPF + WASAPI, built by the Windows workflow with the C# compiler that ships with Windows).
 - **Wallpaper:** puts the rank, numbers and scores on the Windows desktop wallpaper and updates it 2 or 3 times a day (9:00 and 17:00, or 9:00, 13:00 and 18:00). Seven styles to choose from: Aurora, Midnight, Sunset, Forest, Graphite, Daylight and Blossom, with glass cards when that glass switch is on. The picture is drawn by the app itself (an invisible window of its own engine), so it works on every PC without a browser. Turning it off puts the person's own wallpaper back.
 - **Settings:** rename the computer (the website gets the new name at once), folder, Google Sheet switch, automatic updates, disconnect.
@@ -93,4 +94,4 @@ Windows runner, checks that the app answers and uninstalls it, so a broken insta
 
 Server side: `web/src/lib/bridge.ts`, `web/src/pages/api/bridge/*` (join codes: `join.ts`, managed from `devices.ts`;
 the join link page is `web/src/pages/bridge/join.astro`), migrations `web/migrations/0006_bridge.sql`,
-`0012_bridge_analytics.sql` (stats and scores) and `0013_join_codes.sql`, `web/src/lib/analytics.ts`, `web/src/lib/scoring.ts`.
+`0012_bridge_analytics.sql` (stats and scores) and `0013_join_codes.sql`, `web/src/lib/analytics.ts`, `web/src/lib/scoring.ts`. The History page reads `/api/bridge/files` (`deviceFiles` and `deviceFile` in `bridge.ts`).

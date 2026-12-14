@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
 import { env } from "./stubs/cloudflare-workers.mjs";
-import { knownName, approveLogin, authDevice, completeFile, deviceView, leaveDevice, loginRequestInfo, pollLogin, saveDevicePrefs, settingsFor, startLogin, createPairingCode, failFile, knownFingerprints, linkChoices, linkDevice, normalizeCode, redeemPairingCode, setLinkPin, joinCodeFrom, joinInfo, joinWithCode, makeInviteCode, makeTeamJoinCode, removeTeamJoinCode, teamJoinCode } from "../src/lib/bridge.ts";
+import { deviceFile, deviceFiles, knownName, approveLogin, authDevice, completeFile, deviceView, leaveDevice, loginRequestInfo, pollLogin, saveDevicePrefs, settingsFor, startLogin, createPairingCode, failFile, knownFingerprints, linkChoices, linkDevice, normalizeCode, redeemPairingCode, setLinkPin, joinCodeFrom, joinInfo, joinWithCode, makeInviteCode, makeTeamJoinCode, removeTeamJoinCode, teamJoinCode } from "../src/lib/bridge.ts";
 
 /** A tiny D1 look-alike on node:sqlite. */
 function fakeD1() {
@@ -353,4 +353,36 @@ test("wrong join codes are counted and lock joining for a while; a team without 
   d1.db.prepare("UPDATE bridge_settings SET link_locked_until = 0").run();
   d1.db.prepare("UPDATE workspaces SET feature_bridge = 0").run();
   await assert.rejects(() => joinWithCode(code, "Rahim"), /switched off/);
+});
+
+test("a PC sees its own history with file names, status and full transcripts, and never another PC's files", async () => {
+  const d1 = setup();
+  await pairDevice("PC-01");
+  await pairDevice("PC-02");
+  const [one, two] = d1.db.prepare("SELECT * FROM bridge_devices ORDER BY name").all();
+  await completeFile(one, { ...info(1), duration: 120, pieces: pieces("প্রথম কল") });
+  await failFile(one, { ...info(2), error: "No audio in this file." });
+  await completeFile(one, { ...info(3), duration: 60, pieces: pieces("third call") });
+  await completeFile(two, { ...info(4), duration: 60, pieces: pieces("other PC") });
+  d1.db.prepare("UPDATE bridge_files SET created_at = CAST(SUBSTR(fingerprint, -1) AS INTEGER) * 1000").run();
+
+  const page = await deviceFiles(one, {});
+  assert.equal(page.total, 3);
+  assert.deepEqual(page.files.map((f) => [f.name, f.status]), [["2026-11-17 14-56-03.mp3", "done"], ["2026-11-17 14-56-02.mp3", "failed"], ["2026-11-17 14-56-01.mp3", "done"]]);
+  assert.equal(page.files[1].error, "No audio in this file.");
+
+  const paged = await deviceFiles(one, { limit: 2 });
+  assert.equal(paged.more, true);
+  const rest = await deviceFiles(one, { limit: 2, before: paged.files[1].createdAt });
+  assert.deepEqual(rest.files.map((f) => f.name), ["2026-11-17 14-56-01.mp3"]);
+
+  const search = await deviceFiles(one, { q: "56-01" });
+  assert.deepEqual(search.files.map((f) => f.name), ["2026-11-17 14-56-01.mp3"]);
+  assert.equal((await deviceFiles(one, { q: "%" })).total, 0);
+
+  const full = await deviceFile(one, info(1).fingerprint);
+  assert.equal(full.transcript, "প্রথম কল");
+  assert.equal(full.status, "done");
+  await assert.rejects(() => deviceFile(one, info(4).fingerprint), /not in this computer's history/);
+  await assert.rejects(() => deviceFile(two, info(1).fingerprint), /not in this computer's history/);
 });
