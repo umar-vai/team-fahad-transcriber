@@ -729,3 +729,61 @@ export async function knownFingerprints(device: BridgeDevice, list: unknown): Pr
     .all<{ fingerprint: string }>();
   return rows.results.map((r) => r.fingerprint);
 }
+
+// ---------- This PC's own history (the History page of the Bridge app) ----------
+
+export interface DeviceFile {
+  fingerprint: string;
+  name: string;
+  day: string;
+  status: string;
+  error: string | null;
+  words: number;
+  duration: number | null;
+  source: string | null;
+  score: number | null;
+  createdAt: number;
+}
+
+/** The files this PC has sent, newest first, in pages of up to 100. Search by part of the file name. */
+export async function deviceFiles(device: BridgeDevice, opts: { q?: unknown; before?: unknown; limit?: unknown }): Promise<{ files: DeviceFile[]; more: boolean; total: number }> {
+  const limit = Math.max(1, Math.min(100, Number(opts.limit) || 50));
+  const before = Number(opts.before) > 0 ? Number(opts.before) : Number.MAX_SAFE_INTEGER;
+  const q = String(opts.q ?? "").trim().slice(0, 100);
+  const like = q ? `%${q.replace(/[\\%_]/g, (c) => "\\" + c)}%` : null;
+  const where = `device_id = ?1 AND (?2 IS NULL OR name LIKE ?2 ESCAPE '\\')`;
+  const rows = await env.DB.prepare(
+    `SELECT fingerprint, name, file_day, status, error, words, duration, source, score_overall, created_at FROM bridge_files
+     WHERE ${where} AND created_at < ?3 ORDER BY created_at DESC LIMIT ?4`,
+  ).bind(device.id, like, before, limit + 1).all<any>();
+  const count = await env.DB.prepare(`SELECT COUNT(*) AS n FROM bridge_files WHERE ${where}`).bind(device.id, like).first<{ n: number }>();
+  const list = rows.results.slice(0, limit).map((r) => ({
+    fingerprint: r.fingerprint, name: r.name, day: r.file_day, status: r.status, error: r.error || null, words: r.words || 0,
+    duration: r.duration ?? null, source: r.source || null, score: r.score_overall ?? null, createdAt: r.created_at,
+  }));
+  return { files: list, more: rows.results.length > limit, total: count?.n || 0 };
+}
+
+/** One file of this PC with its full transcript. Only this PC's own files can be read. */
+export async function deviceFile(device: BridgeDevice, rawFingerprint: unknown) {
+  const fingerprint = String(rawFingerprint || "");
+  if (!/^[a-f0-9]{16,64}$/.test(fingerprint)) throw new HttpError(400, "Missing file fingerprint.");
+  const row = await env.DB.prepare(
+    `SELECT f.fingerprint, f.name, f.file_day, f.status, f.error, f.words, f.duration, f.source, f.created_at,
+            f.score_fluency, f.score_proficiency, f.score_professional, f.score_overall, f.score_note,
+            t.transcript, t.segments_json, t.mode, t.language
+     FROM bridge_files f LEFT JOIN transcriptions t ON t.id = f.history_id
+     WHERE f.device_id = ? AND f.fingerprint = ?`,
+  ).bind(device.id, fingerprint).first<any>();
+  if (!row) throw new HttpError(404, "This file is not in this computer's history.");
+  let segments: unknown[] = [];
+  try {
+    segments = JSON.parse(row.segments_json || "[]");
+  } catch {}
+  return {
+    fingerprint: row.fingerprint, name: row.name, day: row.file_day, status: row.status, error: row.error || null, words: row.words || 0,
+    duration: row.duration ?? null, source: row.source || null, createdAt: row.created_at, mode: row.mode || null, language: row.language || null,
+    transcript: row.transcript || "", segments: Array.isArray(segments) ? segments : [],
+    scores: { fluency: row.score_fluency ?? null, proficiency: row.score_proficiency ?? null, professionalism: row.score_professional ?? null, overall: row.score_overall ?? null, note: row.score_note || null },
+  };
+}

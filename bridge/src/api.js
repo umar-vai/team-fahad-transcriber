@@ -101,6 +101,13 @@ export class Api {
     return this.call(`/api/bridge/piece?${new URLSearchParams(query)}`, { headers: { "content-type": mimeType }, body: data, timeoutMs: 170_000 });
   }
 
+  /** This PC's history on the website: files sent (newest first), or one file with its transcript. */
+  files(query = {}) {
+    const params = new URLSearchParams();
+    for (const [key, value] of Object.entries(query)) if (value !== undefined && value !== null && value !== "") params.set(key, String(value));
+    return this.call(`/api/bridge/files?${params}`, { method: "GET", timeoutMs: 30_000 });
+  }
+
   complete(payload) {
     return this.call("/api/bridge/complete", { headers: { "content-type": "application/json" }, body: JSON.stringify(payload), timeoutMs: 60_000 });
   }

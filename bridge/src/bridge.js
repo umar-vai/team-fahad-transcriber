@@ -20,7 +20,7 @@ export class Bridge {
     this.api = api;
     this.processor = processor;
     this.watcher = watcher;
-    this.status = { phase: "idle", current: null, detail: "", queue: 0, lastError: null, lastDone: [], online: true, needsPairing: false };
+    this.status = { phase: "idle", current: null, detail: "", queue: 0, lastError: null, lastDone: [], online: true, needsPairing: false, waitingFiles: [] };
     this.attempts = new Map();
     this.nextTry = new Map();
     this.lastBeat = 0;
@@ -111,6 +111,8 @@ export class Bridge {
     const now = Date.now();
     const due = ready.filter((f) => (this.nextTry.get(f.path) || 0) <= now);
     this.status.queue = ready.length + waiting;
+    // The History page lists the files in line (names only, the first 50).
+    this.status.waitingFiles = ready.slice(0, 50).map((f) => ({ name: f.name, mtimeMs: f.mtimeMs, retryAt: this.nextTry.get(f.path) || 0, tries: this.attempts.get(f.path) || 0 }));
     if (!due.length) {
       this.status.phase = ready.length ? "retry-later" : "idle";
       this.status.current = null;

@@ -127,6 +127,11 @@ function fakeSite({ down = false } = {}) {
       state.pieces.push({ type: req.headers["content-type"], bytes: body.length, duration: url.searchParams.get("duration"), language: url.searchParams.get("language") });
       return reply(200, { transcript: `piece ${state.pieces.length}`, segments: [], detectedLanguage: null });
     }
+    if (url.pathname === "/api/bridge/files") {
+      const fp = url.searchParams.get("fingerprint");
+      if (fp) return fp === "f".repeat(32) ? reply(200, { fingerprint: fp, name: "call 1.mp3", status: "done", transcript: "হ্যালো" }) : reply(404, { error: "This file is not in this computer's history." });
+      return reply(200, { files: [{ fingerprint: "f".repeat(32), name: "call 1.mp3", status: "done", createdAt: 5, q: url.searchParams.get("q") }], more: false, total: 1 });
+    }
     if (url.pathname === "/api/bridge/complete") {
       state.completes.push(JSON.parse(body.toString()));
       return reply(200, { ok: true });
@@ -445,6 +450,42 @@ test("the window joins a team with a join code, asks before taking a used name, 
     status = await (await fetch(`http://127.0.0.1:${port}/api/status`)).json();
     assert.equal(status.glass.places.side, false);
     assert.equal(new Store(path.join(dir, "data")).config.glass.enabled, true);
+  } finally {
+    ui.close();
+    site.server.close();
+  }
+});
+
+test("the History page lists this PC's files with transcripts, and falls back to the PC's own list when offline", async () => {
+  const site = await fakeSite();
+  const { store, bridge, folder } = await setup(site);
+  const port = 47900 + Math.floor(Math.random() * 90);
+  const ui = await startUi(bridge, store, { port });
+  const post = (route, body) => fetch(`http://127.0.0.1:${port}${route}`, { method: "POST", headers: { "content-type": "application/json", "x-bridge": "1" }, body: JSON.stringify(body) });
+  try {
+    const list = await (await post("/api/history", { q: "call" })).json();
+    assert.equal(list.total, 1);
+    assert.equal(list.files[0].q, "call");
+    const one = await (await post("/api/history/file", { fingerprint: "f".repeat(32) })).json();
+    assert.equal(one.transcript, "হ্যালো");
+    assert.equal((await post("/api/history/file", { fingerprint: "0".repeat(32) })).status, 404);
+    // Without the x-bridge header other websites cannot read the transcripts.
+    assert.equal((await fetch(`http://127.0.0.1:${port}/api/history`, { method: "POST", body: "{}" })).status, 403);
+
+    // Files waiting in line are listed by name.
+    fs.writeFileSync(path.join(folder, "next.mp3"), "x");
+    bridge.watcher.ready();
+    site.state.down = true;
+    await bridge.runOnce().catch(() => {});
+    assert.deepEqual(bridge.status.waitingFiles.map((f) => f.name), ["next.mp3"]);
+
+    // Offline: the list this PC keeps.
+    store.ledger[path.join(folder, "old.mp3")] = { size: 1, mtimeMs: 1, fingerprint: "e".repeat(32), state: "done", at: 10 };
+    store.ledger[path.join(folder, "bad.mp3")] = { size: 1, mtimeMs: 1, fingerprint: "d".repeat(32), state: "failed", error: "No audio", at: 20 };
+    store.saveConfig({ server: "http://127.0.0.1:1" });
+    const offline = await (await post("/api/history", {})).json();
+    assert.equal(offline.offline, true);
+    assert.deepEqual(offline.files.map((f) => [f.name, f.status]), [["bad.mp3", "failed"], ["old.mp3", "done"]]);
   } finally {
     ui.close();
     site.server.close();
