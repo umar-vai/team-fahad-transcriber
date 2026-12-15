@@ -43,7 +43,7 @@ async function sources(fileId: string, token?: string): Promise<Source[]> {
   return list;
 }
 
-async function readUpTo(response: Response, skip: number, length: number): Promise<Uint8Array> {
+export async function readUpTo(response: Response, skip: number, length: number): Promise<Uint8Array> {
   const out = new Uint8Array(length);
   const reader = response.body!.getReader();
   let seen = 0;

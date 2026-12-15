@@ -4,16 +4,22 @@ import Icon from "../components/Icon.astro";
 import { LANGUAGES } from "../lib/gemini";
 import { BATCH_MODES } from "../batch/runner";
 import { accessibleWorkspaces } from "../lib/workspaces";
+import { env } from "cloudflare:workers";
 
 const user = Astro.locals.user;
 if (!user) return Astro.redirect("/login?next=/auto");
 const teams = await accessibleWorkspaces(user);
 const wanted = Astro.url.searchParams.get("team") || "";
 const current = teams.find((t) => t.workspace.id === wanted) || teams[0] || null;
+// A team connected to SmartComm opens on its call insights; others find the tab after their PCs and Drive.
+const hasCalls = current ? Boolean(await env.DB.prepare("SELECT 1 AS x FROM smartcomm_accounts WHERE workspace_id = ?").bind(current.workspace.id).first()) : false;
+const callsTab = ["calls", "Call insights", "chart"];
 const tabs = current
   ? [
+      ...(hasCalls ? [callsTab] : []),
       ...(current.workspace.feature_bridge ? [["bridge", "Bridge PCs", "monitor"]] : []),
       ...(current.workspace.feature_drive ? [["drive", "Google Drive", "cloud"]] : []),
+      ...(hasCalls ? [] : [callsTab]),
       ["transcripts", "Transcripts", "text"],
     ]
   : [];
@@ -30,6 +36,7 @@ const boot = current && {
   },
   tab,
   modes: Object.entries(BATCH_MODES),
+  hasCalls,
   languages: Object.keys(LANGUAGES),
   connected: Boolean(Astro.url.searchParams.get("connected")),
   problem: Astro.url.searchParams.get("error") || "",
@@ -194,6 +201,89 @@ const roleLabel: Record<string, string> = { admin: "Admin", manager: "Manager", 
             <a class="btn small manage-only" id="drive-connect" href={`/auth/drive?team=${encodeURIComponent(current.workspace.id)}`}><Icon name="plus" />Connect a Drive account</a>
           </div>
           <div class="stack" id="drive-accounts"></div>
+        </div>
+      </section>
+
+      <!-- Call insights (SmartComm) -->
+      <section data-panel="calls" class="stack hidden">
+        <div class="section-head" style="margin:0">
+          <div>
+            <h2>Call insights</h2>
+            <p>Every recorded call from SmartComm is transcribed at night and read for what customers want, why they book or not, who to call back and how each agent performs. Recordings are never stored.</p>
+          </div>
+          <div class="row manage-only hidden" id="calls-actions">
+            <button class="btn ghost small" id="calls-sync" type="button"><Icon name="refresh" />Sync now</button>
+          </div>
+        </div>
+
+        <div id="calls-setup"></div>
+
+        <div id="calls-body" class="stack hidden">
+          <div class="range-bar" id="calls-range">
+            <div class="segmented" role="tablist" aria-label="Period">
+              <button type="button" data-days="1">Today</button>
+              <button type="button" data-days="y">Yesterday</button>
+              <button type="button" data-days="7" aria-selected="true">7 days</button>
+              <button type="button" data-days="15">15 days</button>
+              <button type="button" data-days="30">30 days</button>
+              <button type="button" data-days="custom">Custom</button>
+            </div>
+            <div class="range-dates hidden" id="calls-dates">
+              <label class="sr-only" for="calls-from">From</label><input type="date" id="calls-from" />
+              <span class="muted">to</span>
+              <label class="sr-only" for="calls-to">To</label><input type="date" id="calls-to" />
+              <button class="btn small" type="button" id="calls-apply">Show</button>
+            </div>
+            <select id="calls-agent" aria-label="Agent" style="width:auto;min-width:170px"><option value="">All agents</option></select>
+            <select id="calls-type" aria-label="Call type" style="width:auto"><option value="">Incoming and outgoing</option><option value="incoming">Incoming</option><option value="outgoing">Outgoing</option></select>
+            <span class="muted small-text" id="calls-range-label"></span>
+          </div>
+
+          <div class="stats" id="calls-stats"></div>
+
+          <nav class="segmented" id="calls-views" role="tablist" aria-label="Insights">
+            <button type="button" data-view="overview" aria-selected="true">Overview</button>
+            <button type="button" data-view="customers">Customers</button>
+            <button type="button" data-view="sales">Sales</button>
+            <button type="button" data-view="callbacks">Call backs <span class="badge warn hidden" id="calls-cb-count"></span></button>
+            <button type="button" data-view="agents">Agents</button>
+            <button type="button" data-view="list">All calls</button>
+          </nav>
+
+          <div data-cview="overview" class="stack"></div>
+          <div data-cview="customers" class="stack hidden"></div>
+          <div data-cview="sales" class="stack hidden"></div>
+          <div data-cview="callbacks" class="stack hidden">
+            <section class="card flush">
+              <div class="card-head">
+                <div><h3>Customers to call back</h3><p>Interested customers who did not book, asked to be called, or left with a question. Most urgent first. Tick a call when it is done.</p></div>
+                <div class="segmented" id="cb-tabs" role="tablist"><button type="button" data-done="0" aria-selected="true">Open</button><button type="button" data-done="1">Done</button></div>
+              </div>
+              <div class="table-wrap" id="cb-list"><p class="muted" style="padding:20px">Loading…</p></div>
+            </section>
+          </div>
+          <div data-cview="agents" class="stack hidden"></div>
+          <div data-cview="list" class="stack hidden">
+            <div class="row" style="flex-wrap:wrap;gap:10px">
+              <form class="search" id="cl-search" style="width:min(340px,100%)">
+                <Icon name="search" />
+                <input type="search" name="q" placeholder="Number, name, service or words" aria-label="Search calls" />
+              </form>
+              <select id="cl-outcome" aria-label="Outcome" style="width:auto">
+                <option value="">Every outcome</option>
+                <option value="booked">Booked</option>
+                <option value="interested">Interested</option>
+                <option value="follow_up">Follow up</option>
+                <option value="not_interested">Not interested</option>
+                <option value="info_only">Information only</option>
+                <option value="complaint">Complaint</option>
+                <option value="waiting">Waiting to transcribe</option>
+                <option value="failed">Failed</option>
+              </select>
+            </div>
+            <section class="card flush"><div class="list" id="cl-list"><p class="muted" style="padding:20px">Loading…</p></div></section>
+            <button class="btn ghost hidden" id="cl-more" type="button" style="justify-self:center">Load more</button>
+          </div>
         </div>
       </section>
 

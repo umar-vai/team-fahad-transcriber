@@ -1,11 +1,13 @@
 /** Automation page: one team's Bridge PCs, Google Drive automation and transcripts. */
 import { icon } from "../lib/icons";
 import { barChart, dayLabel, initTooltips, meter, scoreCell } from "./charts";
+import { initCalls, loadCalls } from "./calls";
 
 interface Boot {
   team: { id: string; name: string; kind: string; canManage: boolean; role: string; isDefault: boolean };
   tab: string;
   modes: [string, string][];
+  hasCalls: boolean;
   languages: string[];
   connected: boolean;
   problem: string;
@@ -63,6 +65,7 @@ function showTab(name: string) {
   if (name === "bridge") loadBridge();
   if (name === "drive") loadDrive();
   if (name === "transcripts") loadTranscripts(true);
+  if (name === "calls") loadCalls();
 }
 
 // ---------- Bridge PCs ----------
@@ -663,7 +666,7 @@ function initDrive() {
 
 // ---------- Transcripts ----------
 
-const SOURCE_ICON: Record<string, string> = { drive: "cloud", bridge: "monitor" };
+const SOURCE_ICON: Record<string, string> = { drive: "cloud", bridge: "monitor", smartcomm: "phone" };
 let txQuery = "";
 let txBefore = 0;
 
@@ -679,7 +682,7 @@ async function loadTranscripts(reset: boolean) {
     const html = items.map((t) => `<a class="list-item" href="/history/${esc(t.id)}">
         <span class="li-icon">${icon(SOURCE_ICON[t.source_type] || "file")}</span>
         <span class="li-main"><span class="li-title">${esc(t.title)}</span><span class="li-sub">${esc(t.source_ref || "")}</span></span>
-        <span class="li-meta"><span class="chip">${t.source_type === "bridge" ? "Bridge PC" : t.source_type === "drive" ? "Drive" : esc(t.source_type)}</span><span>${esc(when(t.created_at))}</span></span>
+        <span class="li-meta"><span class="chip">${t.source_type === "bridge" ? "Bridge PC" : t.source_type === "drive" ? "Drive" : t.source_type === "smartcomm" ? "Call" : esc(t.source_type)}</span><span>${esc(when(t.created_at))}</span></span>
       </a>`).join("");
     if (reset) list.innerHTML = html || empty("text", txQuery ? "Nothing matches" : "No team transcripts yet", txQuery ? "Try other words." : "Transcripts from this team's PCs and Drive accounts show up here.");
     else list.insertAdjacentHTML("beforeend", html);
@@ -725,5 +728,6 @@ export function initAuto(): void {
   initBridge();
   initDrive();
   initTranscripts();
+  initCalls(boot.team, call);
   showTab(boot.tab);
 }
