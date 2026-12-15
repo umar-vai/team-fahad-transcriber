@@ -1,9 +1,9 @@
 /** Labels shared by pages. */
 export const SOURCE_LABEL: Record<string, string> = {
-  upload: "File", link: "Link", youtube: "YouTube", live: "Live voice", drive: "Drive", bridge: "Bridge PC",
+  upload: "File", link: "Link", youtube: "YouTube", live: "Live voice", drive: "Drive", bridge: "Bridge PC", smartcomm: "SmartComm call",
 };
 export const SOURCE_ICON: Record<string, string> = {
-  upload: "audio", link: "link", youtube: "youtube", live: "mic", drive: "cloud", bridge: "monitor",
+  upload: "audio", link: "link", youtube: "youtube", live: "mic", drive: "cloud", bridge: "monitor", smartcomm: "phone",
 };
 export const MODE_LABEL: Record<string, string> = {
   smart: "Smart clean", detailed: "Subtitles", verbatim: "Verbatim", shayari: "Shayari",

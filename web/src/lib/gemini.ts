@@ -694,3 +694,164 @@ ${text}`;
     note: String(data.note || "").trim().slice(0, 300),
   };
 }
+
+// ---------- Call center insights (SmartComm) ----------
+
+export const CALL_PURPOSES = ["new_inquiry", "booking", "follow_up", "reschedule_cancel", "complaint", "support", "other"] as const;
+export const CALL_OUTCOMES = ["booked", "interested", "follow_up", "not_interested", "info_only", "complaint", "other"] as const;
+export const OBJECTIONS = ["price", "location", "timing", "trust", "family", "not_needed", "competitor", "unclear_info", "other"] as const;
+const LOST_REASONS = [...OBJECTIONS, "none"] as const;
+const SENTIMENTS = ["positive", "neutral", "negative"] as const;
+const PRIORITIES = ["high", "medium", "low"] as const;
+
+export interface CallInsight {
+  summary: string;
+  customer_name: string;
+  customer_need: string;
+  services: string[];
+  purpose: (typeof CALL_PURPOSES)[number];
+  outcome: (typeof CALL_OUTCOMES)[number];
+  chance: number;
+  sentiment: (typeof SENTIMENTS)[number];
+  price_objection: boolean;
+  price_detail: string;
+  objections: (typeof OBJECTIONS)[number][];
+  lost_reason: (typeof LOST_REASONS)[number];
+  lost_detail: string;
+  callback: boolean;
+  callback_reason: string;
+  callback_priority: (typeof PRIORITIES)[number];
+  next_step: string;
+  missed_opportunity: string;
+  agent: { greeting: number; understanding: number; knowledge: number; selling: number; politeness: number; closing: number; overall: number; strength: string; improve: string };
+}
+
+const str = { type: "STRING" };
+const int = { type: "INTEGER" };
+const bool = { type: "BOOLEAN" };
+const oneOf = (values: readonly string[]) => ({ type: "STRING", enum: [...values] });
+const CALL_SCHEMA = {
+  type: "OBJECT",
+  properties: {
+    summary: str,
+    customer_name: str,
+    customer_need: str,
+    services: { type: "ARRAY", items: str },
+    purpose: oneOf(CALL_PURPOSES),
+    outcome: oneOf(CALL_OUTCOMES),
+    chance: int,
+    sentiment: oneOf(SENTIMENTS),
+    price_objection: bool,
+    price_detail: str,
+    objections: { type: "ARRAY", items: oneOf(OBJECTIONS) },
+    lost_reason: oneOf(LOST_REASONS),
+    lost_detail: str,
+    callback: bool,
+    callback_reason: str,
+    callback_priority: oneOf(PRIORITIES),
+    next_step: str,
+    missed_opportunity: str,
+    agent: {
+      type: "OBJECT",
+      properties: { greeting: int, understanding: int, knowledge: int, selling: int, politeness: int, closing: int, strength: str, improve: str },
+      required: ["greeting", "understanding", "knowledge", "selling", "politeness", "closing", "strength", "improve"],
+    },
+  },
+  required: ["summary", "customer_need", "services", "purpose", "outcome", "chance", "sentiment", "price_objection", "objections", "lost_reason", "callback", "callback_priority", "agent"],
+};
+
+const pick = <T extends string>(values: readonly T[], value: unknown, fallback: T): T => (values.includes(value as T) ? (value as T) : fallback);
+const line = (value: unknown, max = 400) => String(value ?? "").replace(/\s+/g, " ").trim().slice(0, max);
+
+/** Turns the model's answer into a safe, complete insight (wrong or missing values get defaults). */
+export function cleanInsight(data: any): CallInsight {
+  const a = data?.agent || {};
+  const scores = ["greeting", "understanding", "knowledge", "selling", "politeness", "closing"].map((k) => clampScore(a[k]));
+  const services = [...new Set((Array.isArray(data?.services) ? data.services : []).map((s: unknown) => line(s, 60)).filter(Boolean))].slice(0, 6) as string[];
+  const objections = [...new Set((Array.isArray(data?.objections) ? data.objections : []).filter((o: unknown) => OBJECTIONS.includes(o as any)))] as CallInsight["objections"];
+  const outcome = pick(CALL_OUTCOMES, data?.outcome, "other");
+  const priceObjection = Boolean(data?.price_objection) || objections.includes("price");
+  if (priceObjection && !objections.includes("price")) objections.unshift("price");
+  return {
+    summary: line(data?.summary, 600),
+    customer_name: line(data?.customer_name, 80),
+    customer_need: line(data?.customer_need, 300),
+    services,
+    purpose: pick(CALL_PURPOSES, data?.purpose, "other"),
+    outcome,
+    chance: outcome === "booked" ? 100 : clampScore(data?.chance),
+    sentiment: pick(SENTIMENTS, data?.sentiment, "neutral"),
+    price_objection: priceObjection,
+    price_detail: line(data?.price_detail, 300),
+    objections,
+    lost_reason: outcome === "booked" ? "none" : pick(LOST_REASONS, data?.lost_reason, "none"),
+    lost_detail: outcome === "booked" ? "" : line(data?.lost_detail, 300),
+    callback: Boolean(data?.callback),
+    callback_reason: line(data?.callback_reason, 300),
+    callback_priority: pick(PRIORITIES, data?.callback_priority, "medium"),
+    next_step: line(data?.next_step, 300),
+    missed_opportunity: line(data?.missed_opportunity, 300),
+    agent: {
+      greeting: scores[0],
+      understanding: scores[1],
+      knowledge: scores[2],
+      selling: scores[3],
+      politeness: scores[4],
+      closing: scores[5],
+      overall: Math.round(scores.reduce((t, v) => t + v, 0) / scores.length),
+      strength: line(a.strength, 300),
+      improve: line(a.improve, 300),
+    },
+  };
+}
+
+/**
+ * Reads one call center call (agent and customer) and returns what the business needs to know: what the customer
+ * wants, how likely they are to book, their objections, whether to call back, and how well the agent did.
+ * Text only (the transcript), so it is fast and cheap. `knownServices` keeps service names the same across calls.
+ */
+export async function analyzeCall(
+  transcript: string,
+  meta: { business: string; callType: string; duration: number; knownServices: string[] },
+): Promise<CallInsight> {
+  const text = transcript.length > 40_000 ? `${transcript.slice(0, 30_000)}\n…\n${transcript.slice(-10_000)}` : transcript;
+  const known = meta.knownServices.length ? `\nService names already used for this business (reuse the same name when it is the same service): ${meta.knownServices.join(", ")}.` : "";
+  const prompt = `You are a sales and customer service analyst for "${meta.business}", a business in Bangladesh.
+Below is the transcript of one ${meta.callType === "outgoing" ? "OUTGOING call (the agent called the customer)" : "INCOMING call (the customer called)"}
+between a call center AGENT of the business and a CUSTOMER, about ${Math.round(meta.duration / 60) || 1} minute(s) long.
+It is mostly Bangla and may mix English, Hindi, Urdu or Arabic. Speaker labels may be wrong: decide from what is said.
+
+Fill every field. Write all free text in simple Bangla (বাংলা), short and concrete. Use "" when something is not said.
+- summary: 1 or 2 sentences: what happened in the call.
+- customer_name: only if said in the call.
+- customer_need: what the customer wants or their problem.
+- services: the services or products the customer asked about, each as a short name (2 to 4 words).${known}
+- purpose: why the call happened.
+- outcome: booked = the customer booked or confirmed a service or purchase; interested = positive but did not book yet;
+  follow_up = asked to be called later or will decide later; not_interested = refused; info_only = only asked for information;
+  complaint = a complaint about a service; other.
+- chance: 0 to 100, how likely this customer is to book or buy soon (booked = 100).
+- sentiment: the customer's mood at the end of the call.
+- price_objection: true when the customer found the price too high, asked for a discount or hesitated because of cost. price_detail: what they said.
+- objections: every reason the customer hesitated.
+- lost_reason: the main reason the customer did not book (none when booked or no reason). lost_detail: in their words.
+- callback: true when someone should call this customer again (interested but not booked, asked for a call back, unanswered question,
+  complaint not solved, a good lead that was lost). callback_reason: why, and what to say. callback_priority: high for hot leads.
+- next_step: the best next action for the business.
+- missed_opportunity: what the agent could have done to win this customer ("" if nothing).
+- agent: score the AGENT 0 to 100 (85-100 excellent, 70-84 good, 50-69 needs practice, below 50 poor):
+  greeting (polite opening, introduces the business), understanding (listens, asks the right questions),
+  knowledge (explains the service, price and process correctly), selling (builds value, handles objections, guides to booking),
+  politeness (respectful, patient tone), closing (clear next step, confirms booking or follow up).
+  strength: what the agent did best. improve: the one most useful advice.
+Return JSON only.
+
+TRANSCRIPT:
+${text}`;
+  const { text: answer } = await generate([{ text: prompt }], { schema: CALL_SCHEMA, fastThinking: true, maxOutputTokens: 4096 });
+  try {
+    return cleanInsight(JSON.parse(stripFences(answer)));
+  } catch {
+    throw new UserFacingError("The call analysis could not be read.");
+  }
+}

@@ -77,6 +77,35 @@ Google Sheets tab (Date column in front, same columns as the nightly automation)
 - Needs `GOOGLE_SERVICE_ACCOUNT_JSON` and `SHEETS_SPREADSHEET_ID` for the sheet rows; without them History still works.
 - D1 migration `0006_bridge.sql` is applied by the deploy workflow.
 
+## SmartComm call center (Call insights tab)
+
+For teams whose call center runs on SmartComm (first one: Sukun Life). Every recorded call is transcribed and read
+for business insights. **Recordings are never stored**: each one is downloaded into memory, cut into pieces,
+transcribed and dropped. Only the transcript and the insights are kept.
+
+- **Connect:** a manager opens **Automation → Call insights**, pastes SmartComm's external API key and presses
+  *Connect*. The key is checked with a real request, stored in D1 and never sent back to the browser (only its last 4
+  characters). The calls of the last 30 days (SmartComm keeps recordings 30 days) are fetched right away.
+- **Every night:** the 5 minute cron lists the day before once it is past **00:30 Bangladesh time**, as SmartComm
+  recommends (a call that started before midnight has finished by then). Days are tracked in `smartcomm_days`, so a
+  missed night is caught up on the next run. *Sync now* lists today so far.
+- **Never twice:** SmartComm's call `id` is the key of `smartcomm_calls`. Calls shorter than 30 seconds (setting),
+  not answered or without a recording are kept as *skipped* so the counts stay honest.
+- **Each run** transcribes up to 6 calls (3 at a time, newest first), with speakers, in the team's language (Bangla by
+  default), saves them to the team's transcripts (`source_type = smartcomm`) and analyzes each one with Gemini
+  (text only): customer need, services asked about, purpose, outcome, booking chance, mood, price objection,
+  objections, reason for not booking, call back (with reason and priority), next step, missed opportunity, and six
+  agent scores. A 404 recording is *failed* at once; other errors are retried up to 4 times.
+- **Recording format:** WAV is cut by bytes; after 2:00 AM SmartComm may serve FLAC, which is sent whole (up to 12 MB).
+  The real format is read from the file, not from the `.wav` in the link.
+- **Dashboard** (every team member and every admin): Overview, Customers (demand by service, why customers call,
+  mood, needs, objections), Sales (conversion, funnel, lost reasons, price quotes, missed opportunities, hot leads),
+  Call backs (tick when done), Agents (leaderboard, click an agent for their scores), All calls (search, filter, open
+  details and transcript). Filters: period, agent, incoming or outgoing.
+- **Google Sheets:** when the team has a spreadsheet (Admin page), every analyzed call is added to its
+  *SmartComm calls* tab.
+- D1 migration `0014_smartcomm.sql` is applied by the deploy workflow.
+
 ## One-time setup
 
 ### 1. Gemini API key (required)
