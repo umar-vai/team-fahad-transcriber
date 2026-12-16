@@ -34,8 +34,8 @@ const LIST_AFTER_MS = 30 * 60_000;
 const PAGE_GAP_MS = 700;
 const MAX_PAGES = 200;
 const DAYS_PER_RUN = 8;
-const CALLS_PER_RUN = 6;
-const PARALLEL_CALLS = 3;
+const CALLS_PER_RUN = 12;
+const PARALLEL_CALLS = 4;
 const PARALLEL_PIECES = 2;
 const MAX_TRIES = 4;
 const LEASE_MS = 20 * 60_000;
@@ -45,6 +45,8 @@ const MAX_TRANSCRIPT_CHARS = 400_000;
 const SHEET_TAB = "SmartComm calls";
 const SHEET_HEADER = ["Date", "Time", "Call ID", "Type", "Agent", "Customer", "Duration", "Outcome", "Booking chance", "Services", "Price objection", "Call back", "Call back reason", "Agent score", "Summary", "Transcript"];
 const SHEET_WIDTHS = [95, 70, 80, 80, 180, 120, 70, 110, 90, 200, 160, 70, 240, 80, 360, 600];
+const AGENT_HEADER = ["Date", "Time", "Call ID", "Type", "Customer", "Duration", "Outcome", "Booking chance", "Services", "Call back", "Agent score", "To improve", "Summary", "Transcript"];
+const AGENT_WIDTHS = [95, 70, 80, 80, 120, 70, 110, 90, 200, 160, 80, 260, 360, 600];
 const CELL_LIMIT = 45_000;
 
 export interface SmartCommAccount {
@@ -56,6 +58,8 @@ export interface SmartCommAccount {
   min_seconds: number;
   language: string;
   sheet_json: string | null;
+  /** A spreadsheet for the call center alone (link or id). NULL = the team's spreadsheet. */
+  spreadsheet?: string | null;
   last_list_at: number | null;
   last_error: string | null;
   created_at: number;
@@ -180,12 +184,22 @@ export async function saveSettings(workspaceId: string, patch: { enabled?: unkno
     const seconds = Math.round(Number(patch.min_seconds));
     if (!(seconds >= 0 && seconds <= 600)) throw new HttpError(400, "Choose between 0 and 600 seconds.");
     await env.DB.prepare("UPDATE smartcomm_accounts SET min_seconds = ? WHERE workspace_id = ?").bind(seconds, workspaceId).run();
+    await requeueShort(workspaceId, seconds);
   }
   if (patch.language !== undefined) {
     const language = String(patch.language);
     if (!LANGUAGES[language]) throw new HttpError(400, "Choose a language from the list.");
     await env.DB.prepare("UPDATE smartcomm_accounts SET language = ? WHERE workspace_id = ?").bind(language, workspaceId).run();
   }
+}
+
+/** Calls skipped only for being short that are now long enough are transcribed after all. */
+export async function requeueShort(workspaceId: string, minSeconds: number, now = Date.now()): Promise<number> {
+  const result = await env.DB.prepare(
+    `UPDATE smartcomm_calls SET state = 'queued', tries = 0, next_try_at = 0, error = NULL
+      WHERE workspace_id = ? AND state = 'skipped' AND error LIKE 'Shorter than%' AND duration >= ? AND audio_link IS NOT NULL AND called_ms > ?`,
+  ).bind(workspaceId, minSeconds, now - KEEP_DAYS * DAY_MS).run();
+  return Number(result.meta?.changes || 0);
 }
 
 /** Stops the sync. Transcripts and insights already made are kept. */
@@ -493,41 +507,62 @@ async function claimCalls(workspaceId: string, limit: number, now: number): Prom
 
 // ---------- Google Sheets ----------
 
-async function sheetTab(account: SmartCommAccount): Promise<SheetTab | null> {
-  const workspace = await getWorkspace(account.workspace_id);
-  const own = effectiveSpreadsheet(null, workspace);
-  if (!sheetsConfigured(own)) return null;
-  const id = accountSpreadsheetId(own)!;
-  if (account.sheet_json) {
-    const saved: SheetTab = JSON.parse(account.sheet_json);
-    if (saved.spreadsheetId === id) return saved;
-  }
-  const base = env.SHEETS_API_BASE || "https://sheets.googleapis.com/v4/spreadsheets";
-  const meta = await googleApi(`${base}/${id}?fields=sheets.properties(sheetId,title)`);
+const sheetsBase = () => env.SHEETS_API_BASE || "https://sheets.googleapis.com/v4/spreadsheets";
+
+/** The spreadsheet the call center writes to, or null when the team has none. */
+function callSpreadsheet(account: SmartCommAccount, workspace: Awaited<ReturnType<typeof getWorkspace>>): string | null {
+  const own = effectiveSpreadsheet(account.spreadsheet || null, workspace);
+  return sheetsConfigured(own) ? accountSpreadsheetId(own) : null;
+}
+
+/** Adds a tab with a bold header row and column widths. */
+async function addTab(spreadsheetId: string, name: string, header: string[], widths: number[]): Promise<SheetTab> {
+  const base = sheetsBase();
+  const meta = await googleApi(`${base}/${spreadsheetId}?fields=sheets.properties(sheetId,title)`);
   const taken = new Set<string>((meta.sheets || []).map((s: any) => String(s.properties?.title || "").toLowerCase()));
-  const title = safeTabTitle(SHEET_TAB, taken);
-  const added = await googleApi(`${base}/${id}:batchUpdate`, { body: { requests: [{ addSheet: { properties: { title, gridProperties: { frozenRowCount: 1 } } } }] } });
+  const title = safeTabTitle(name, taken);
+  const added = await googleApi(`${base}/${spreadsheetId}:batchUpdate`, { body: { requests: [{ addSheet: { properties: { title, gridProperties: { frozenRowCount: 1 } } } }] } });
   const sheetId = Number(added.replies?.[0]?.addSheet?.properties?.sheetId);
-  await googleApi(`${base}/${id}:batchUpdate`, {
+  await googleApi(`${base}/${spreadsheetId}:batchUpdate`, {
     body: {
       requests: [
         {
           updateCells: {
             start: { sheetId, rowIndex: 0, columnIndex: 0 },
             fields: "userEnteredValue,userEnteredFormat",
-            rows: [{ values: SHEET_HEADER.map((text) => ({ userEnteredValue: { stringValue: text }, userEnteredFormat: { textFormat: { bold: true }, backgroundColor: { red: 0.9, green: 0.93, blue: 0.98 } } })) }],
+            rows: [{ values: header.map((text) => ({ userEnteredValue: { stringValue: text }, userEnteredFormat: { textFormat: { bold: true }, backgroundColor: { red: 0.9, green: 0.93, blue: 0.98 } } })) }],
           },
         },
-        ...SHEET_WIDTHS.map((pixelSize, index) => ({
+        ...widths.map((pixelSize, index) => ({
           updateDimensionProperties: { range: { sheetId, dimension: "COLUMNS", startIndex: index, endIndex: index + 1 }, properties: { pixelSize }, fields: "pixelSize" },
         })),
         { repeatCell: { range: { sheetId, startRowIndex: 1, startColumnIndex: 0, endColumnIndex: 20 }, cell: { userEnteredFormat: { verticalAlignment: "TOP", wrapStrategy: "CLIP" } }, fields: "userEnteredFormat(verticalAlignment,wrapStrategy)" } },
       ],
     },
   });
-  const tab: SheetTab = { spreadsheetId: id, sheetId, title, url: `https://docs.google.com/spreadsheets/d/${id}/edit#gid=${sheetId}` };
+  return { spreadsheetId, sheetId, title, url: `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit#gid=${sheetId}` };
+}
+
+async function sheetTab(account: SmartCommAccount, id: string): Promise<SheetTab> {
+  if (account.sheet_json) {
+    const saved: SheetTab = JSON.parse(account.sheet_json);
+    if (saved.spreadsheetId === id) return saved;
+  }
+  const tab = await addTab(id, SHEET_TAB, SHEET_HEADER, SHEET_WIDTHS);
   await env.DB.prepare("UPDATE smartcomm_accounts SET sheet_json = ? WHERE workspace_id = ?").bind(JSON.stringify(tab), account.workspace_id).run();
   account.sheet_json = JSON.stringify(tab);
+  return tab;
+}
+
+/** "Agent - Rahim": every call of one agent, made the first time that agent has a finished call. */
+async function agentTab(account: SmartCommAccount, id: string, email: string | null): Promise<SheetTab> {
+  const key = email || "none";
+  const saved = await env.DB.prepare("SELECT sheet_id, title FROM smartcomm_agent_tabs WHERE workspace_id = ? AND agent_key = ? AND spreadsheet_id = ?")
+    .bind(account.workspace_id, key, id).first<{ sheet_id: number; title: string }>();
+  if (saved) return { spreadsheetId: id, sheetId: saved.sheet_id, title: saved.title, url: `https://docs.google.com/spreadsheets/d/${id}/edit#gid=${saved.sheet_id}` };
+  const tab = await addTab(id, `Agent - ${agentName(email)}`, AGENT_HEADER, AGENT_WIDTHS);
+  await env.DB.prepare("INSERT OR REPLACE INTO smartcomm_agent_tabs (workspace_id, agent_key, spreadsheet_id, sheet_id, title) VALUES (?, ?, ?, ?, ?)")
+    .bind(account.workspace_id, key, id, tab.sheetId, tab.title).run();
   return tab;
 }
 
@@ -554,25 +589,51 @@ export function sheetCells(call: any, transcript: string): (string | number)[] {
   ];
 }
 
-/** Adds finished calls to the team spreadsheet, many rows in one request. */
+export function agentSheetCells(call: any, transcript: string): (string | number)[] {
+  const all = sheetCells(call, transcript);
+  // Same values as the calls tab, without the agent and with the agent's advice.
+  return [all[0], all[1], all[2], all[3], all[5], all[6], all[7], all[8], all[9], all[11] ? `${all[11]}: ${all[12]}` : "", all[13], call.agent_improve || "", all[14], all[15]];
+}
+
+const cellsOf = (cells: (string | number)[]) => ({ values: cells.map((v) => ({ userEnteredValue: typeof v === "number" ? { numberValue: v } : { stringValue: String(v) } })) });
+const transcriptOf = (row: any) => {
+  const segments = row.segments_json ? JSON.parse(row.segments_json) : [];
+  return segments.length ? speakerTranscript(segments) : row.transcript || "";
+};
+
+/** Adds finished calls to the team spreadsheet: the "SmartComm calls" tab and each agent's own tab. */
 async function writeSheets(account: SmartCommAccount, limit = 40): Promise<number> {
   const rows = (
     await env.DB.prepare(
       `SELECT c.*, t.transcript, t.segments_json FROM smartcomm_calls c LEFT JOIN transcriptions t ON t.id = c.history_id
-        WHERE c.workspace_id = ? AND c.state = 'done' AND c.insight_state IS NOT NULL AND c.sheet_done = 0 ORDER BY c.called_ms LIMIT ?`,
+        WHERE c.workspace_id = ? AND c.state = 'done' AND c.insight_state IS NOT NULL AND (c.sheet_done = 0 OR c.agent_sheet_done = 0) ORDER BY c.called_ms LIMIT ?`,
     ).bind(account.workspace_id, limit).all<any>()
   ).results;
   if (!rows.length) return 0;
-  const tab = await sheetTab(account);
-  if (!tab) return 0;
-  const base = env.SHEETS_API_BASE || "https://sheets.googleapis.com/v4/spreadsheets";
-  const values = rows.map((row) => {
-    const segments = row.segments_json ? JSON.parse(row.segments_json) : [];
-    const transcript = segments.length ? speakerTranscript(segments) : row.transcript || "";
-    return { values: sheetCells(row, transcript).map((v) => ({ userEnteredValue: typeof v === "number" ? { numberValue: v } : { stringValue: String(v) } })) };
-  });
-  await googleApi(`${base}/${tab.spreadsheetId}:batchUpdate`, { body: { requests: [{ appendCells: { sheetId: tab.sheetId, rows: values, fields: "userEnteredValue" } }] } });
-  for (const row of rows) await env.DB.prepare("UPDATE smartcomm_calls SET sheet_done = 1 WHERE workspace_id = ? AND id = ?").bind(row.workspace_id, row.id).run();
+  const id = callSpreadsheet(account, await getWorkspace(account.workspace_id));
+  if (!id) return 0;
+  const base = sheetsBase();
+  for (const row of rows) row.text = transcriptOf(row);
+  const main = rows.filter((r) => !r.sheet_done);
+  if (main.length) {
+    const tab = await sheetTab(account, id);
+    await googleApi(`${base}/${tab.spreadsheetId}:batchUpdate`, { body: { requests: [{ appendCells: { sheetId: tab.sheetId, rows: main.map((r) => cellsOf(sheetCells(r, r.text))), fields: "userEnteredValue" } }] } });
+    for (const row of main) await env.DB.prepare("UPDATE smartcomm_calls SET sheet_done = 1 WHERE workspace_id = ? AND id = ?").bind(row.workspace_id, row.id).run();
+  }
+  const byAgent = new Map<string, any[]>();
+  for (const row of rows.filter((r) => !r.agent_sheet_done)) {
+    const key = row.agent_email || "";
+    byAgent.set(key, [...(byAgent.get(key) || []), row]);
+  }
+  for (const [email, list] of byAgent) {
+    try {
+      const tab = await agentTab(account, id, email || null);
+      await googleApi(`${base}/${id}:batchUpdate`, { body: { requests: [{ appendCells: { sheetId: tab.sheetId, rows: list.map((r) => cellsOf(agentSheetCells(r, r.text))), fields: "userEnteredValue" } }] } });
+      for (const row of list) await env.DB.prepare("UPDATE smartcomm_calls SET agent_sheet_done = 1 WHERE workspace_id = ? AND id = ?").bind(row.workspace_id, row.id).run();
+    } catch (error) {
+      console.error(`SmartComm agent tab (${email || "no agent"}) failed:`, error);
+    }
+  }
   return rows.length;
 }
 

@@ -9,6 +9,7 @@
 import { env } from "cloudflare:workers";
 import type { Range } from "./analytics";
 import { dayOf } from "./autodrive";
+import { speakerTranscript } from "./segments";
 import { agentName } from "./smartcomm";
 
 const DAY_MS = 86_400_000;
@@ -274,6 +275,51 @@ export async function callList(workspaceId: string, range: Range, filter: Filter
     items: rows.slice(0, limit).map(({ services_json, objections_json, ...r }) => ({ ...r, agent: agentName(r.agent_email), services: parse(services_json), objections: parse(objections_json) })),
     more: rows.length > limit,
   };
+}
+
+/** Every call with one customer number (all dates, newest first), so the whole history with them is in one place. */
+export async function customerHistory(workspaceId: string, mobile: string) {
+  const number = String(mobile || "").trim().slice(0, 40);
+  if (!number) return { mobile: "", name: null, items: [] };
+  const rows = (
+    await env.DB.prepare(
+      `SELECT id, customer_mobile, customer_name, agent_email, call_type, called_at, called_ms, duration, state, error, history_id, insight_state,
+          summary, customer_need, services_json, outcome, chance, sentiment, price_detail, lost_detail, callback, callback_reason, callback_priority,
+          callback_done, next_step, agent_overall
+        FROM smartcomm_calls WHERE workspace_id = ? AND customer_mobile = ? AND state != 'skipped' ORDER BY called_ms DESC LIMIT 100`,
+    ).bind(workspaceId, number).all<any>()
+  ).results;
+  const items = rows.map(({ services_json, ...r }) => {
+    let services: string[] = [];
+    try {
+      services = services_json ? JSON.parse(services_json) : [];
+    } catch {}
+    return { ...r, agent: agentName(r.agent_email), services };
+  });
+  const booked = items.some((r) => r.outcome === "booked");
+  return {
+    mobile: number,
+    name: items.find((r) => r.customer_name)?.customer_name || null,
+    agents: [...new Set(items.map((r) => r.agent))],
+    calls: items.length,
+    seconds: items.reduce((sum, r) => sum + Number(r.duration || 0), 0),
+    booked,
+    first: items.length ? items[items.length - 1].called_at : null,
+    items,
+  };
+}
+
+/** The transcript of one call of this team, with speakers and times. */
+export async function callTranscript(workspaceId: string, id: number): Promise<string | null> {
+  const row = await env.DB.prepare(
+    `SELECT t.transcript, t.segments_json FROM smartcomm_calls c JOIN transcriptions t ON t.id = c.history_id WHERE c.workspace_id = ? AND c.id = ?`,
+  ).bind(workspaceId, id).first<{ transcript: string; segments_json: string | null }>();
+  if (!row) return null;
+  try {
+    const segments = row.segments_json ? JSON.parse(row.segments_json) : [];
+    if (segments.length) return speakerTranscript(segments);
+  } catch {}
+  return row.transcript || "";
 }
 
 /** A team member marks a call back as done (or opens it again). */

@@ -646,3 +646,7 @@ dialog.modal.wide { width: min(720px, calc(100vw - 32px)); }
   .call-detail { padding-left: 14px; }
   .hbar { grid-template-columns: minmax(80px, 40%) minmax(0, 1fr) auto; }
 }
+
+/* Call insights: a call's transcript opened in place, and the customer history window. */
+.call-transcript { margin: 0 16px 14px; padding: 12px 14px; max-height: 420px; overflow: auto; background: var(--surface-2); border: 1px solid var(--line); border-radius: 10px; white-space: pre-wrap; font: 13px/1.55 inherit; }
+.customer-list { max-height: min(70vh, 720px); overflow: auto; }
