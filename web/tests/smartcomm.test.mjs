@@ -3,13 +3,13 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
 import { env } from "./stubs/cloudflare-workers.mjs";
-import { agentName, bdTimeMs, connectAccount, dueDay, getAccount, pumpAccount, retryFailed, syncNow, accountView, insertCall } from "../src/lib/smartcomm.ts";
-import { callInsights, callbackList, callList, setCallbackDone, agentStats } from "../src/lib/callinsights.ts";
+import { agentName, agentSheetCells, requeueShort, sheetCells, bdTimeMs, connectAccount, dueDay, getAccount, pumpAccount, retryFailed, syncNow, accountView, insertCall } from "../src/lib/smartcomm.ts";
+import { callInsights, callbackList, callList, callTranscript, customerHistory, setCallbackDone, agentStats } from "../src/lib/callinsights.ts";
 import { cleanInsight } from "../src/lib/gemini.ts";
 import { rangeOf } from "../src/lib/analytics.ts";
 import { wavFile } from "../src/lib/audiosplit.ts";
 
-const MIGRATIONS = ["0001_init", "0002_drive_batches", "0003_auto_drive", "0004_auto_notion_toggle", "0005_auto_dashboard", "0006_bridge", "0007_bridge_link", "0008_bridge_personal", "0009_drive_accounts", "0010_workspaces", "0011_plans", "0012_bridge_analytics", "0013_join_codes", "0014_smartcomm"];
+const MIGRATIONS = ["0001_init", "0002_drive_batches", "0003_auto_drive", "0004_auto_notion_toggle", "0005_auto_dashboard", "0006_bridge", "0007_bridge_link", "0008_bridge_personal", "0009_drive_accounts", "0010_workspaces", "0011_plans", "0012_bridge_analytics", "0013_join_codes", "0014_smartcomm", "0015_smartcomm_agents"];
 const DAY = 86_400_000;
 // 10:00 on 15 December 2026 in Bangladesh.
 const NOW = Date.parse("2026-12-15T04:00:00Z");
@@ -279,4 +279,49 @@ test("a wrong answer from the model becomes a safe insight", () => {
   const booked = cleanInsight({ outcome: "booked", chance: 20, lost_reason: "price", lost_detail: "x" });
   assert.equal(booked.chance, 100);
   assert.equal(booked.lost_reason, "none");
+});
+
+test("customer history, one call's transcript and the agent's sheet row", async () => {
+  const db = setup();
+  // 311 and 321 are the same customer number (ends in 1), with two agents.
+  const calls = [rawCall(311, "2026-12-13 10:00:00"), rawCall(321, "2026-12-14 11:00:00", { agent_email: "karim@sukun.test" }), rawCall(312, "2026-12-14 12:00:00")];
+  const world = fakeWorld({ calls });
+  try {
+    await connectAccount("sukun", "u1", "good-key-1234", undefined, NOW);
+    await pumpAccount(await getAccount("sukun"), NOW, 5);
+    const h = await customerHistory("sukun", "01710000001");
+    assert.equal(h.calls, 2);
+    assert.deepEqual(h.items.map((r) => r.id), [321, 311], "newest first");
+    assert.deepEqual(h.agents.sort(), ["Karim", "Rahim Ahmed"]);
+    assert.equal(h.name, "রহিম");
+    assert.equal((await customerHistory("other-team", "01710000001")).calls, 0, "never another team's calls");
+    const text = await callTranscript("sukun", 311);
+    assert.ok(text && text.length > 10);
+    assert.equal(await callTranscript("other-team", 311), null);
+
+    const row = db.prepare("SELECT * FROM smartcomm_calls WHERE id = 311").get();
+    const all = sheetCells(row, "T");
+    const mine = agentSheetCells(row, "T");
+    assert.equal(mine.length, 14);
+    assert.equal(mine[4], "01710000001");
+    assert.equal(mine[11], row.agent_improve);
+    assert.equal(mine[13], all[15]);
+  } finally {
+    world.restore();
+  }
+});
+
+test("calls skipped as short are queued again when the minimum goes down", async () => {
+  const db = setup();
+  const world = fakeWorld({ calls: [rawCall(331, "2026-12-14 10:00:00", { duration: 20 }), rawCall(332, "2026-12-14 10:05:00", { duration: 8 })] });
+  try {
+    await connectAccount("sukun", "u1", "good-key-1234", undefined, NOW);
+    await pumpAccount(await getAccount("sukun"), NOW, 0);
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM smartcomm_calls WHERE state = 'skipped'").get().n, 2);
+    assert.equal(await requeueShort("sukun", 15, NOW), 1);
+    assert.equal(db.prepare("SELECT state FROM smartcomm_calls WHERE id = 331").get().state, "queued");
+    assert.equal(db.prepare("SELECT state FROM smartcomm_calls WHERE id = 332").get().state, "skipped");
+  } finally {
+    world.restore();
+  }
 });

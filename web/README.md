@@ -90,8 +90,9 @@ transcribed and dropped. Only the transcript and the insights are kept.
   recommends (a call that started before midnight has finished by then). Days are tracked in `smartcomm_days`, so a
   missed night is caught up on the next run. *Sync now* lists today so far.
 - **Never twice:** SmartComm's call `id` is the key of `smartcomm_calls`. Calls shorter than 30 seconds (setting),
-  not answered or without a recording are kept as *skipped* so the counts stay honest.
-- **Each run** transcribes up to 6 calls (3 at a time, newest first), with speakers, in the team's language (Bangla by
+  not answered or without a recording are kept as *skipped* so the counts stay honest. Lowering the minimum later
+  queues the calls skipped only for being short that are now long enough.
+- **Each run** transcribes up to 12 calls (4 at a time, newest first), with speakers, in the team's language (Bangla by
   default), saves them to the team's transcripts (`source_type = smartcomm`) and analyzes each one with Gemini
   (text only): customer need, services asked about, purpose, outcome, booking chance, mood, price objection,
   objections, reason for not booking, call back (with reason and priority), next step, missed opportunity, and six
@@ -100,11 +101,14 @@ transcribed and dropped. Only the transcript and the insights are kept.
   The real format is read from the file, not from the `.wav` in the link.
 - **Dashboard** (every team member and every admin): Overview, Customers (demand by service, why customers call,
   mood, needs, objections), Sales (conversion, funnel, lost reasons, price quotes, missed opportunities, hot leads),
-  Call backs (tick when done), Agents (leaderboard, click an agent for their scores), All calls (search, filter, open
-  details and transcript). Filters: period, agent, incoming or outgoing.
-- **Google Sheets:** when the team has a spreadsheet (Admin page), every analyzed call is added to its
-  *SmartComm calls* tab.
-- D1 migration `0014_smartcomm.sql` is applied by the deploy workflow.
+  Call backs (tick when done), Agents (leaderboard; click an agent for their scores and every call they had, with
+  transcripts), All calls (search, filter, open details and transcript). Every call has **Show transcript** (opens in
+  place) and **Customer history** (every call with that number, all dates, newest first, with agents, insights and
+  transcripts). Filters: period, agent, incoming or outgoing.
+- **Google Sheets:** when the team has a spreadsheet (Admin page), or `smartcomm_accounts.spreadsheet` names one for
+  the call center alone, every analyzed call is added to its *SmartComm calls* tab and to its agent's own tab
+  (*Agent - Name*, made the first time that agent has a call).
+- D1 migrations `0014_smartcomm.sql` and `0015_smartcomm_agents.sql` are applied by the deploy workflow.
 
 ## One-time setup
 

@@ -48,6 +48,8 @@ const PRIORITY: Record<string, [string, string]> = { high: ["Urgent", "bad"], me
 const pill = (label: string, tone = "") => `<span class="pill ${tone}">${esc(label)}</span>`;
 const outcomePill = (o: string | null) => (o ? pill(...(OUTCOME[o] || [o, ""])) : "");
 const phone = (n: string | null) => (n ? `<a href="tel:${esc(n.replace(/[^\d+]/g, ""))}" class="num">${esc(n)}</a>` : `<span class="muted">unknown</span>`);
+const historyButton = (n: string | null) => (n ? `<button class="btn ghost small" type="button" data-customer="${esc(n)}">${icon("users")}Customer history</button>` : "");
+const transcriptButton = (r: any) => (r.history_id ? `<button class="btn ghost small" type="button" data-tx="${esc(r.id)}">${icon("text")}Show transcript</button>` : "");
 const transcriptLink = (id: string | null) => (id ? `<a class="btn ghost small" href="/history/${esc(id)}">${icon("text")}Transcript</a>` : "");
 
 let team: Team;
@@ -309,7 +311,14 @@ function renderAgents(d: any) {
         ${one.tip ? `<div class="grid-2"><div class="notice ok">${icon("check")}<span><b>Strength:</b> ${esc(one.tip.strength || "")}</span></div><div class="notice warn">${icon("sparkle")}<span><b>To improve:</b> ${esc(one.tip.improve || "")}</span></div></div>` : ""}
       </section>`
     : "";
-  box.innerHTML = `${detail}
+  const calls = one
+    ? `<section class="card flush">
+        <div class="card-head"><div><h3>Calls of ${esc(one.name)}</h3><p>Every call this agent had in the period, with what was said. Open a call for its transcript and the customer's history.</p></div></div>
+        <div id="ag-list"><p class="muted" style="padding:20px">Loading…</p></div>
+        <div class="row" style="padding:12px 16px"><button class="btn ghost small hidden" type="button" id="ag-more">Show more</button></div>
+      </section>`
+    : "";
+  box.innerHTML = `${detail}${calls}
     <section class="card flush">
       <div class="card-head"><div><h3>Agent leaderboard</h3><p>Ranked 50% on how they handle calls (average score) and 50% on results (conversion). Click an agent for their own scores.</p></div></div>
       <div class="table-wrap"><table class="table"><thead><tr><th>#</th><th>Agent</th><th class="r">Calls</th><th class="r">Talk time</th><th class="r">Booked</th><th class="r">Conversion</th>
@@ -321,6 +330,103 @@ function renderAgents(d: any) {
         <td class="r">${scoreCell(a.scores.overall)}</td><td class="r">${scoreCell(a.scores.selling)}</td>
         <td class="r num ${a.callbacks ? "warn-text" : ""}">${num(a.callbacks)}</td><td class="wrap-cell small-text">${esc(a.tip?.improve || "")}</td></tr>`).join("")}</tbody></table></div>
     </section>`;
+  if (one) {
+    agentBefore = 0;
+    loadAgentCalls(true);
+  }
+}
+
+let agentBefore = 0;
+async function loadAgentCalls(reset: boolean) {
+  const list = document.getElementById("ag-list");
+  if (!list) return;
+  try {
+    const data = await call(`/api/calls/list?${query()}${agentBefore ? `&before=${agentBefore}` : ""}`);
+    const html = data.items.map(callItem).join("");
+    if (reset) list.innerHTML = html || `<div style="padding:8px">${empty("phone", "No calls", "This agent had no calls in this period.")}</div>`;
+    else list.insertAdjacentHTML("beforeend", html);
+    if (data.items.length) agentBefore = data.items[data.items.length - 1].called_ms;
+    document.getElementById("ag-more")?.classList.toggle("hidden", !data.more);
+  } catch (error) {
+    list.innerHTML = `<p class="notice error" style="margin:16px">${esc((error as Error).message)}</p>`;
+  }
+}
+
+// ---------- Transcripts and customer history ----------
+
+async function toggleTranscript(id: string, button: HTMLButtonElement) {
+  const box = document.querySelector<HTMLElement>(`[data-tx-box="${CSS.escape(id)}"]`);
+  if (!box) return;
+  if (!box.classList.contains("hidden")) {
+    box.classList.add("hidden");
+    button.innerHTML = `${icon("text")}Show transcript`;
+    return;
+  }
+  if (!box.dataset.loaded) {
+    box.textContent = "Loading…";
+    box.classList.remove("hidden");
+    try {
+      const { transcript } = await call(`/api/calls/list?view=transcript&id=${encodeURIComponent(id)}`);
+      box.textContent = transcript || "No words in this transcript.";
+      box.dataset.loaded = "1";
+    } catch (error) {
+      box.textContent = (error as Error).message;
+      return;
+    }
+  }
+  box.classList.remove("hidden");
+  button.innerHTML = `${icon("text")}Hide transcript`;
+}
+
+function customerDialog(): HTMLDialogElement {
+  let dialog = document.getElementById("customer-dialog") as HTMLDialogElement | null;
+  if (dialog) return dialog;
+  document.body.insertAdjacentHTML("beforeend", `<dialog class="modal wide" id="customer-dialog">
+      <div class="card-head"><div><h3 id="cu-title">Customer history</h3><p id="cu-sub"></p></div>
+        <button class="btn ghost small" type="button" id="cu-close">Close</button></div>
+      <div id="cu-list" class="customer-list"></div>
+    </dialog>`);
+  dialog = document.getElementById("customer-dialog") as HTMLDialogElement;
+  dialog.querySelector("#cu-close")!.addEventListener("click", () => dialog!.close());
+  dialog.addEventListener("click", (e) => {
+    if (e.target === dialog) dialog!.close();
+    clickInCalls(e);
+  });
+  return dialog;
+}
+
+async function openCustomer(mobile: string) {
+  const dialog = customerDialog();
+  $("cu-title").textContent = mobile;
+  $("cu-sub").textContent = "Loading…";
+  $("cu-list").innerHTML = "";
+  if (!dialog.open) dialog.showModal();
+  try {
+    const d = await call(`/api/calls/list?view=customer&mobile=${encodeURIComponent(mobile)}`);
+    $("cu-title").innerHTML = `${phone(d.mobile)}${d.name ? ` <span class="muted">· ${esc(d.name)}</span>` : ""}`;
+    $("cu-sub").textContent = d.calls
+      ? `${num(d.calls)} call(s), ${secs(d.seconds)} talk time, first call ${d.first ? String(d.first).slice(0, 10) : "-"}. Talked with: ${d.agents.join(", ")}.${d.booked ? " Has booked." : ""}`
+      : "No transcribed calls with this number yet.";
+    // Newest first; each call opens to its insights, transcript and agent.
+    $("cu-list").innerHTML = d.items.map((r: any) => callItem(r).replace(historyButton(r.customer_mobile), "")).join("");
+  } catch (error) {
+    $("cu-sub").textContent = (error as Error).message;
+  }
+}
+
+function clickInCalls(e: Event) {
+  const target = e.target as HTMLElement;
+  const tx = target.closest<HTMLButtonElement>("button[data-tx]");
+  if (tx) {
+    e.preventDefault();
+    toggleTranscript(tx.dataset.tx || "", tx);
+    return;
+  }
+  const customer = target.closest<HTMLButtonElement>("button[data-customer]");
+  if (customer) {
+    e.preventDefault();
+    openCustomer(customer.dataset.customer || "");
+  }
 }
 
 function fillAgents(agents: any[]) {
@@ -349,7 +455,7 @@ async function loadCallbacks() {
             <td class="wrap-cell"><b>${esc(r.callback_reason || r.next_step || "")}</b><br><small class="muted">${esc(r.customer_need || r.summary || "")}</small></td>
             <td class="r">${scoreCell(r.chance)}</td><td>${esc(agentOf(r.agent_email))}</td>
             <td class="small-text">${calledAt(r.called_at)}<br>${outcomePill(r.outcome)}${r.callback_done ? `<br><small class="muted">done ${esc(when(r.callback_done_at))}</small>` : ""}</td>
-            <td class="r">${transcriptLink(r.history_id)}</td></tr>`).join("")}</tbody></table>`
+            <td class="r">${transcriptLink(r.history_id)}${historyButton(r.customer_mobile)}</td></tr>`).join("")}</tbody></table>`
       : `<div style="padding:8px">${empty("check", cbDone ? "Nothing ticked off yet" : "No one to call back", cbDone ? "Calls you tick as done show up here." : "Customers who need another call show up here after their call is analyzed.")}</div>`;
   } catch (error) {
     box.innerHTML = `<p class="notice error" style="margin:16px">${esc((error as Error).message)}</p>`;
@@ -380,7 +486,8 @@ function callItem(r: any): string {
           <span class="small-text muted">${r.call_type === "outgoing" ? "Out" : "In"} · ${secs(r.duration)} · ${esc(r.agent)} · ${calledAt(r.called_at)}</span></span>
       </summary>
       ${detail}
-      ${r.history_id ? `<div class="row" style="padding:0 16px 14px">${transcriptLink(r.history_id)}</div>` : ""}
+      <div class="row" style="padding:0 16px 14px;gap:8px;flex-wrap:wrap">${transcriptButton(r)}${transcriptLink(r.history_id)}${historyButton(r.customer_mobile)}</div>
+      <pre class="call-transcript hidden" data-tx-box="${esc(r.id)}"></pre>
     </details>`;
 }
 
@@ -491,6 +598,11 @@ export function initCalls(t: Team, api: Call): void {
         pickAgent(row);
       }
     }
+  });
+  // Show transcript and Customer history buttons anywhere in the Call insights tab.
+  $("calls-body").addEventListener("click", clickInCalls);
+  agents.addEventListener("click", (e) => {
+    if ((e.target as HTMLElement).closest("#ag-more")) loadAgentCalls(false);
   });
   $("cb-tabs").addEventListener("click", (e) => {
     const b = (e.target as HTMLElement).closest<HTMLButtonElement>("button[data-done]");
