@@ -9,7 +9,9 @@ const INSTAGRAM_PAGES = new Set(["instagram.com", "www.instagram.com"]);
 const INSTAGRAM_ORIGIN = "https://www.instagram.com";
 const FACEBOOK_ORIGIN = "https://www.facebook.com";
 const PAGE_HEADERS = { accept: "text/html,application/xhtml+xml", "accept-language": "en-US,en;q=0.8" };
-const FACEBOOK_HEADERS = { ...PAGE_HEADERS, "user-agent": "TEAMCRIBER/1.0" };
+// Workers send no user-agent by default; Facebook and Instagram then redirect to an "unsupported browser" page.
+const USER_AGENT = "TEAMCRIBER/1.0";
+const SOCIAL_HEADERS = { ...PAGE_HEADERS, "user-agent": USER_AGENT };
 
 function allowed(url: URL, hostAllowed: (host: string) => boolean): boolean {
   return url.protocol === "https:" && !url.port && !url.username && !url.password && hostAllowed(url.hostname);
@@ -108,7 +110,7 @@ async function facebookMedia(input: URL): Promise<Media> {
   let url = input;
   let html = "";
   if (url.hostname === "fb.watch" || url.pathname.startsWith("/share/")) {
-    const share = await providerFetch(url, (host) => FACEBOOK_PAGES.has(host), { headers: FACEBOOK_HEADERS });
+    const share = await providerFetch(url, (host) => FACEBOOK_PAGES.has(host), { headers: SOCIAL_HEADERS });
     url = share.url;
     html = await pageText(share.response);
   }
@@ -121,11 +123,11 @@ async function facebookMedia(input: URL): Promise<Media> {
   if (url.searchParams.has("v")) canonical.searchParams.set("v", url.searchParams.get("v")!);
   const embed = new URL("/plugins/video.php", FACEBOOK_ORIGIN);
   embed.searchParams.set("href", canonical.toString());
-  const embedded = await providerFetch(embed, (host) => FACEBOOK_PAGES.has(host), { headers: FACEBOOK_HEADERS });
+  const embedded = await providerFetch(embed, (host) => FACEBOOK_PAGES.has(host), { headers: SOCIAL_HEADERS });
   const embedHtml = await pageText(embedded.response);
   const urls = facebookUrls(embedHtml);
   if (!html && !urls.some(Boolean)) {
-    const page = await providerFetch(canonical, (host) => FACEBOOK_PAGES.has(host), { headers: FACEBOOK_HEADERS });
+    const page = await providerFetch(canonical, (host) => FACEBOOK_PAGES.has(host), { headers: SOCIAL_HEADERS });
     html = await pageText(page.response);
   }
   urls.push(...facebookUrls(html));
@@ -134,7 +136,7 @@ async function facebookMedia(input: URL): Promise<Media> {
     const watch = new URL("/watch/", FACEBOOK_ORIGIN);
     watch.searchParams.set("v", reelId);
     embed.searchParams.set("href", watch.toString());
-    const fallback = await providerFetch(embed, (host) => FACEBOOK_PAGES.has(host), { headers: FACEBOOK_HEADERS });
+    const fallback = await providerFetch(embed, (host) => FACEBOOK_PAGES.has(host), { headers: SOCIAL_HEADERS });
     urls.push(...facebookUrls(await pageText(fallback.response)));
   }
   return { title: metadata(html, "og:title") || metadata(embedHtml, "og:title") || "Facebook video", urls, cdn: facebookCdn };
@@ -162,14 +164,14 @@ function instagramAudio(manifest: string | undefined): string | undefined {
 async function instagramMedia(input: URL): Promise<Media> {
   let url = input;
   if (url.pathname.startsWith("/share/")) {
-    const share = await providerFetch(url, (host) => INSTAGRAM_PAGES.has(host), { headers: PAGE_HEADERS });
+    const share = await providerFetch(url, (host) => INSTAGRAM_PAGES.has(host), { headers: SOCIAL_HEADERS });
     url = share.url;
     await share.response.body?.cancel();
   }
   const shortcode = url.pathname.match(/\/(?:p|reels?|tv)\/([\w-]{5,22})(?:\/|$)/i)?.[1];
   if (!shortcode) throw new HttpError(422, "Paste a public Instagram Reel or video post link.");
   const canonical = new URL(`/p/${shortcode}/`, INSTAGRAM_ORIGIN);
-  const page = await providerFetch(canonical, (host) => INSTAGRAM_PAGES.has(host), { headers: PAGE_HEADERS });
+  const page = await providerFetch(canonical, (host) => INSTAGRAM_PAGES.has(host), { headers: SOCIAL_HEADERS });
   const html = await pageText(page.response);
   const meta = metadata(html, "og:video:secure_url") || metadata(html, "og:video");
   let title = metadata(html, "og:title") || "Instagram video";
@@ -183,6 +185,7 @@ async function instagramMedia(input: URL): Promise<Media> {
     const { response } = await providerFetch(new URL("/api/graphql", INSTAGRAM_ORIGIN), (host) => INSTAGRAM_PAGES.has(host), {
       method: "POST",
       headers: {
+        "user-agent": USER_AGENT,
         "X-IG-App-ID": "936619743392459",
         "X-ASBD-ID": "359341",
         "X-IG-WWW-Claim": "0",
@@ -255,7 +258,7 @@ export async function publicMedia(input: URL): Promise<Response> {
   for (const raw of new Set(media.urls.filter((url): url is string => Boolean(url)))) {
     const url = URL.canParse(raw) ? new URL(raw) : null;
     if (!url || !allowed(url, media.cdn)) continue;
-    const headers = source === "facebook" ? { "user-agent": FACEBOOK_HEADERS["user-agent"] } : undefined;
+    const headers = source === "drive" ? undefined : { "user-agent": USER_AGENT };
     const asset = await providerFetch(url, media.cdn, { headers }).catch((error: unknown) => {
       if (error instanceof HttpError && error.status === 422) return null;
       throw error;
