@@ -46,7 +46,17 @@ export interface TranscribeResult {
 
 export type AudioInput =
   | { kind: "inline"; mimeType: string; data: ArrayBuffer }
-  | { kind: "youtube"; url: string; startSeconds?: number; endSeconds?: number };
+  | {
+      kind: "youtube";
+      url: string;
+      startSeconds?: number;
+      endSeconds?: number;
+      /** Epoch ms after which no new Gemini attempt is started (keeps server jobs inside their time limit). */
+      deadline?: number;
+    };
+
+/** Gemini fetches and watches the YouTube video itself, which takes longer than reading uploaded audio. */
+const YOUTUBE_TIMEOUT_MS = 115_000;
 
 // gemini-flash-latest is not first: it rejects minimal thinking, and with full thinking a
 // transcription request ran into a 125 second timeout (Worker logs, 2026-11-14).
@@ -68,6 +78,17 @@ interface GenerateOptions {
   fastThinking?: boolean;
   /** Caps runaway output (a model repeating lines until its limit can take minutes). */
   maxOutputTokens?: number;
+  /** Per-request timeout for generateContent (default 80 seconds). */
+  timeoutMs?: number;
+  /** Epoch ms: start no new attempt after this, and cut the last one short. */
+  deadline?: number;
+}
+
+/** Thrown when a request runs out of its time budget; the caller retries later. */
+export class GeminiDeadlineError extends Error {
+  constructor() {
+    super("Gemini timed out for this part (time budget used up); it will be tried again.");
+  }
 }
 
 export class GeminiError extends Error {
@@ -122,13 +143,13 @@ function sendViaRelay(url: string, key: string, method: string, body: string | u
   return env.GEMINI_RELAY!.getByName(name, { locationHint: "enam" }).send(url, key, method, body, timeoutMs);
 }
 
-async function geminiFetch(key: string, path: string, body?: unknown): Promise<any> {
+async function geminiFetch(key: string, path: string, body?: unknown, requestTimeoutMs?: number): Promise<any> {
   const base = env.GEMINI_API_BASE || DEFAULT_API; // Overridable for local tests only.
   const url = `${base}/${path}`;
   const method = body === undefined ? "GET" : "POST";
   const bodyText = body === undefined ? undefined : JSON.stringify(body);
   // Fail fast instead of waiting for Google's 125 second gateway timeout, so the next key is tried sooner.
-  const timeoutMs = body === undefined ? 20_000 : 80_000;
+  const timeoutMs = requestTimeoutMs ?? (body === undefined ? 20_000 : 80_000);
   const canRelay = Boolean(env.GEMINI_RELAY);
   let response = canRelay && relayFirst ? null : await sendDirect(url, key, method, bodyText, timeoutMs);
   if (canRelay && (!response || isLocationBlocked(response.status, response.text))) {
@@ -225,6 +246,9 @@ async function generateWithKey(
       if (options.mediaResolutionLow) generationConfig.mediaResolution = "MEDIA_RESOLUTION_LOW";
       if (options.maxOutputTokens) generationConfig.maxOutputTokens = options.maxOutputTokens;
       const started = Date.now();
+      const left = options.deadline ? options.deadline - started : Infinity;
+      if (left < 15_000) throw new GeminiDeadlineError();
+      const requestTimeout = Math.min(options.timeoutMs ?? 80_000, left);
       // One line per Gemini attempt in Cloudflare Worker logs, to see where time goes.
       const logAttempt = (status: string | number, payload?: any) => {
         const usage = payload?.usageMetadata || {};
@@ -238,7 +262,7 @@ async function generateWithKey(
         const payload = await geminiFetch(key, `models/${model}:generateContent`, {
           contents: [{ role: "user", parts }],
           generationConfig,
-        });
+        }, requestTimeout);
         logAttempt("ok", payload);
         const text = (payload.candidates?.[0]?.content?.parts || [])
           .filter((p: any) => !p.thought)
@@ -334,6 +358,7 @@ async function generate(
     try {
       return await generateWithKey(key, parts, options);
     } catch (error) {
+      if (error instanceof GeminiDeadlineError) throw error;
       if (error instanceof GeminiError && (error.status === 429 || error.status === 503)) {
         lastRateLimit = error;
         const daily = error.status === 429 && /per day|daily|rpd/i.test(error.message);
@@ -496,6 +521,10 @@ function audioParts(input: AudioInput): unknown[] {
   return [part];
 }
 
+function youtubeTiming(input: AudioInput): Pick<GenerateOptions, "timeoutMs" | "deadline"> {
+  return input.kind === "youtube" ? { timeoutMs: YOUTUBE_TIMEOUT_MS, deadline: input.deadline } : {};
+}
+
 function stripFences(text: string): string {
   return text.replace(/^```(?:json)?\s*/i, "").replace(/```\s*$/, "").trim();
 }
@@ -512,7 +541,7 @@ export async function transcribe(
   const prompt = buildPrompt(mode, languageCodes, vocabulary, strictRetry);
   const parts = [{ text: prompt }, ...audioParts(input)];
   const mediaResolutionLow = input.kind === "youtube";
-  const transcriptionOptions = { mediaResolutionLow, fastThinking: !strictRetry };
+  const transcriptionOptions = { mediaResolutionLow, fastThinking: !strictRetry, ...youtubeTiming(input) };
   const enforceLanguage = async (transcript: string): Promise<TranscribeResult | null> => {
     const issue = transcriptionQualityIssue(transcript, languageCodes);
     if (!issue) return null;
@@ -584,6 +613,7 @@ export async function transcribeShayari(
     mediaResolutionLow: input.kind === "youtube",
     fastThinking: !strictRetry,
     maxOutputTokens: SHAYARI_MAX_TOKENS,
+    ...youtubeTiming(input),
   });
   let payload: any;
   try {

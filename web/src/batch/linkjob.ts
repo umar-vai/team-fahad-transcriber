@@ -10,7 +10,7 @@
  * The job's storage is deleted a day later (History keeps the transcript).
  */
 import { DurableObject } from "cloudflare:workers";
-import { LANGUAGES, TranscriptionQualityError, UserFacingError, shayariMeaning, transcribe, transcribeShayari, type Mode } from "../lib/gemini";
+import { GeminiDeadlineError, LANGUAGES, TranscriptionQualityError, UserFacingError, shayariMeaning, transcribe, transcribeShayari, type Mode } from "../lib/gemini";
 import { inferBanglaLanguage } from "../lib/transcription-quality";
 import { mergePieces, type PieceResult } from "../lib/segments";
 import { formatShayari, mergeShayari } from "../lib/shayari";
@@ -40,12 +40,26 @@ interface LinkJobState {
   finishedAt?: number;
   /** The first time Gemini kept refusing (quota, busy); the job gives up after QUOTA_WAIT_MS. */
   waitingSince?: number;
+  /** Clip index to how many rounds it ran out of time. */
+  timeouts?: Record<number, number>;
+  /** When the last step started; a step that never saved (killed) is noticed by status(). */
+  stepStartedAt?: number;
 }
 
 /** Clips transcribed at the same time. Server side, so several keys share the load. */
-const PARALLEL = 6;
+const PARALLEL = 8;
 const MAX_CLIP_ERRORS = 5;
-const QUOTA_WAIT_MS = 30 * 60_000;
+/** A clip that keeps timing out (Gemini cannot read the video) fails the job after this many rounds. */
+const MAX_CLIP_TIMEOUTS = 4;
+const QUOTA_WAIT_MS = 15 * 60_000;
+/**
+ * Time one alarm may spend on Gemini. A Durable Object alarm is stopped after 15 minutes and
+ * then nothing is saved, so the same clips were tried again and again forever (Worker logs,
+ * 2026-12-18: "exceededWallTime" while every model waited 80 seconds on a 40 minute video).
+ */
+const STEP_BUDGET_MS = 6 * 60_000;
+/** A running job whose alarm has not fired for this long is restarted when someone checks it. */
+const STALE_ALARM_MS = 20 * 60_000;
 const CLEANUP_AFTER_MS = 24 * 3600_000;
 const AUTO_LANGUAGE = "Auto detect / mixed language";
 const SHAYARI_LANGUAGE = "Urdu / Hindi shayari";
@@ -85,6 +99,14 @@ export class LinkJob extends DurableObject<Env> {
     const config = await this.config();
     if (!config || config.userId !== userId) return null;
     const state = (await this.state())!;
+    if (state.status === "running") {
+      // Cloudflare gives up on an alarm that failed several times; start it again so the job never hangs.
+      const alarm = await this.ctx.storage.getAlarm();
+      const lastStep = state.stepStartedAt || config.createdAt;
+      if (alarm === null || (alarm < Date.now() - 60_000 && Date.now() - lastStep > STALE_ALARM_MS)) {
+        await this.ctx.storage.setAlarm(Date.now());
+      }
+    }
     const done = (await this.ctx.storage.list({ prefix: "clip:" })).size;
     return {
       id: config.id,
@@ -123,9 +145,9 @@ export class LinkJob extends DurableObject<Env> {
     return { codes: LANGUAGES[language] || [], language };
   }
 
-  private async runClip(config: LinkJobConfig, state: LinkJobState, index: number): Promise<PieceResult> {
+  private async runClip(config: LinkJobConfig, state: LinkJobState, index: number, deadline: number): Promise<PieceResult> {
     const range = config.ranges[index];
-    const input = { kind: "youtube" as const, url: config.url, startSeconds: range.start, endSeconds: range.end };
+    const input = { kind: "youtube" as const, url: config.url, startSeconds: range.start, endSeconds: range.end, deadline };
     const clipDuration = range.start !== undefined && range.end !== undefined ? range.end - range.start : undefined;
     const result =
       config.mode === "shayari"
@@ -148,7 +170,19 @@ export class LinkJob extends DurableObject<Env> {
 
     // Auto language: the first spoken clip decides the language for all others (as in the browser).
     const batch = state.languageDecided ? pending.slice(0, PARALLEL) : pending.slice(0, 1);
-    const results = await Promise.allSettled(batch.map((index) => this.runClip(config, state, index)));
+    state.stepStartedAt = Date.now();
+    await this.ctx.storage.put("state", state);
+    const deadline = Date.now() + STEP_BUDGET_MS;
+    // Hard stop a little after the budget, in case a request ignores its own timeout.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const hardStop = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new GeminiDeadlineError()), STEP_BUDGET_MS + 30_000);
+    });
+    hardStop.catch(() => {});
+    const results = await Promise.allSettled(
+      batch.map((index) => Promise.race([this.runClip(config, state, index, deadline), hardStop])),
+    );
+    clearTimeout(timer);
 
     let fatal: string | null = null;
     let anyTransient = false;
@@ -165,6 +199,16 @@ export class LinkJob extends DurableObject<Env> {
         return;
       }
       const text = message(outcome.reason);
+      const timedOut = outcome.reason instanceof GeminiDeadlineError || /timed out/i.test(text);
+      if (timedOut) {
+        state.timeouts ||= {};
+        state.timeouts[index] = (state.timeouts[index] || 0) + 1;
+        if (state.timeouts[index] >= MAX_CLIP_TIMEOUTS) {
+          fatal = "Gemini could not read this YouTube video in time (it kept timing out). Please try again later, or download the video and upload the file.";
+        }
+        anyTransient = true;
+        return;
+      }
       const transient = TRANSIENT_RE.test(text) && !(outcome.reason instanceof TranscriptionQualityError);
       state.errors[index] = (state.errors[index] || 0) + 1;
       if (transient) anyTransient = true;

@@ -19,6 +19,8 @@ function fakeStorage() {
       return new Map([...data].filter(([k]) => k.startsWith(prefix)).sort(([a], [b]) => (a < b ? -1 : 1)));
     },
     async setAlarm(at) { alarm = at; },
+    async getAlarm() { return alarm; },
+    clearAlarm() { alarm = null; },
     async deleteAll() { data.clear(); },
   };
 }
@@ -89,4 +91,50 @@ test("a YouTube link job transcribes every clip on the server and saves one Hist
   } finally {
     globalThis.fetch = original;
   }
+});
+
+const baseConfig = () => ({
+  id: "22222222-2222-2222-2222-222222222222",
+  userId: "user-1",
+  url: "https://www.youtube.com/watch?v=abcdefghijk",
+  title: "Long video",
+  duration: 600,
+  mode: "smart",
+  language: "English (US)",
+  vocab: [],
+  ranges: [{ start: 0, end: 300 }, { start: 300, end: 600 }],
+  createdAt: Date.now(),
+});
+
+test("a YouTube job whose parts keep timing out fails with a clear message instead of hanging", async () => {
+  env.GEMINI_API_KEYS = "key-one,key-two";
+  env.GEMINI_API_BASE = "https://gemini.test";
+  const original = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    if (String(url).includes("/models?")) {
+      return new Response(JSON.stringify({ models: [{ name: "models/gemini-3.5-flash", supportedGenerationMethods: ["generateContent"] }] }));
+    }
+    throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+  };
+  try {
+    const rows = [];
+    const job = makeJob(rows);
+    await job.start(baseConfig());
+    const state = await runUntilFinished(job);
+    assert.equal(state.status, "failed");
+    assert.match(state.error, /could not read this YouTube video in time/);
+    assert.equal(rows.length, 0);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test("checking a running job restarts it when its alarm was dropped", async () => {
+  const job = makeJob([]);
+  await job.start(baseConfig());
+  job.ctx.storage.clearAlarm();
+  assert.equal(await job.ctx.storage.getAlarm(), null);
+  const status = await job.status("user-1");
+  assert.equal(status.status, "running");
+  assert.ok(await job.ctx.storage.getAlarm());
 });
