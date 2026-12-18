@@ -474,6 +474,87 @@ function resultFromHistory(row: any): Result {
   };
 }
 
+function youtubeVideoId(raw: string): string | null {
+  try {
+    const url = new URL(raw);
+    const host = url.hostname.replace(/^www\.|^m\.|^music\./, "");
+    if (host === "youtu.be") return url.pathname.slice(1).split("/")[0] || null;
+    if (host === "youtube.com" || host === "youtube-nocookie.com") {
+      if (url.searchParams.get("v")) return url.searchParams.get("v");
+      return url.pathname.match(/^\/(?:shorts|live|embed)\/([\w-]{6,})/)?.[1] || null;
+    }
+  } catch {}
+  return null;
+}
+
+let youtubeApi: Promise<any> | null = null;
+
+function loadYoutubeApi(): Promise<any> {
+  const w = window as any;
+  if (w.YT?.Player) return Promise.resolve(w.YT);
+  youtubeApi ||= new Promise((resolve, reject) => {
+    const previous = w.onYouTubeIframeAPIReady;
+    w.onYouTubeIframeAPIReady = () => {
+      previous?.();
+      resolve(w.YT);
+    };
+    const script = document.createElement("script");
+    script.src = "https://www.youtube.com/iframe_api";
+    script.onerror = () => {
+      youtubeApi = null;
+      reject(new Error("YouTube player did not load"));
+    };
+    document.head.appendChild(script);
+  });
+  return youtubeApi;
+}
+
+/**
+ * Length of a YouTube video in seconds, read with YouTube's own embed player in this browser.
+ * The server often cannot read it (YouTube shows its bot check to servers), and the length
+ * is what lets the server split a long video into parts that Gemini reads side by side.
+ */
+async function youtubeDuration(url: string): Promise<number | null> {
+  const id = youtubeVideoId(url);
+  if (!id) return null;
+  let host: HTMLDivElement | null = null;
+  let player: any = null;
+  let finished = false;
+  const attempt = (async () => {
+    const YT = await loadYoutubeApi();
+    if (finished) return null;
+    host = document.createElement("div");
+    host.style.cssText = "position:fixed;left:-9999px;top:0;width:200px;height:120px;opacity:0;pointer-events:none";
+    const target = document.createElement("div");
+    host.appendChild(target);
+    document.body.appendChild(host);
+    await new Promise<void>((resolve, reject) => {
+      player = new YT.Player(target, {
+        videoId: id,
+        playerVars: { autoplay: 0, controls: 0 },
+        events: { onReady: () => resolve(), onError: () => reject(new Error("not embeddable")) },
+      });
+    });
+    for (let i = 0; i < 20; i++) {
+      const seconds = Number(player.getDuration?.());
+      if (seconds > 0) return seconds;
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    return null;
+  })();
+  try {
+    return await Promise.race([attempt, new Promise<null>((resolve) => setTimeout(() => resolve(null), 10_000))]);
+  } catch {
+    return null;
+  } finally {
+    finished = true;
+    try {
+      player?.destroy?.();
+    } catch {}
+    (host as HTMLDivElement | null)?.remove();
+  }
+}
+
 /** Poll a server job until it is finished; the job itself does not depend on this page. */
 async function waitForLinkJob(item: QueueItem): Promise<Result> {
   let misses = 0;
@@ -512,7 +593,8 @@ async function runLinkItem(item: QueueItem): Promise<void> {
   renderQueue();
   try {
     if (!item.jobId) {
-      const job = await postJson("/api/jobs", { url: item.url, ...item.settings });
+      const duration = await youtubeDuration(item.url!);
+      const job = await postJson("/api/jobs", { url: item.url, duration, ...item.settings });
       item.jobId = job.id;
       if (job.title) item.name = job.title;
       rememberJob({ jobId: job.id, name: item.name, url: item.url!, settings: item.settings });

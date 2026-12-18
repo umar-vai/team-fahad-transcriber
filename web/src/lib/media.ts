@@ -44,5 +44,13 @@ export async function youtubeInfo(id: string): Promise<{ title: string; duration
     const name = html.match(/<meta name="title" content="([^"]*)"/) || html.match(/<title>([^<]*)<\/title>/);
     if (name) title = name[1].replace(/ - YouTube$/, "").replace(/&amp;/g, "&").replace(/&#39;/g, "'").replace(/&quot;/g, '"');
   } catch {}
+  if (title === "YouTube video") {
+    // The watch page may be YouTube's bot check; oEmbed still gives the title.
+    try {
+      const response = await fetch(`https://www.youtube.com/oembed?format=json&url=${encodeURIComponent(`https://www.youtube.com/watch?v=${id}`)}`);
+      const data: any = response.ok ? await response.json() : null;
+      if (typeof data?.title === "string" && data.title.trim()) title = data.title.trim();
+    } catch {}
+  }
   return { title, duration };
 }
