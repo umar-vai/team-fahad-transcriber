@@ -30,7 +30,7 @@ if (!user) return Astro.redirect(`/login?next=/batches/${encodeURIComponent(id)}
         <div class="stat bad"><span>Failed</span><strong id="s-failed">0</strong></div>
         <div class="stat"><span>Files</span><strong id="s-total">0</strong></div>
       </div>
-      <div class="progress"><div id="b-bar"></div></div>
+      <div class="progress"><div id="b-bar" class="live"></div></div>
       <div class="links" id="b-links"></div>
       <p class="muted small-text" id="b-note">This runs on the server. You can close this page and come back any time.</p>
     </section>

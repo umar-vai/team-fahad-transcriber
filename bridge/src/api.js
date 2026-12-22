@@ -49,14 +49,24 @@ export class Api {
     return this.call("/api/bridge/pair", { auth: false, headers: { "content-type": "application/json" }, body: JSON.stringify({ code }) });
   }
 
+  /** The team a join code (or join link) belongs to, shown before joining. */
+  joinInfo(code) {
+    return this.call("/api/bridge/join", { auth: false, headers: { "content-type": "application/json" }, body: JSON.stringify({ code }), timeoutMs: 20_000 });
+  }
+
+  /** Join that team as a new computer with this name (replace: take the place of the team's computer with this name). */
+  join(code, name, replace = false) {
+    return this.call("/api/bridge/join", { auth: false, headers: { "content-type": "application/json" }, body: JSON.stringify({ code, name, replace }), timeoutMs: 20_000 });
+  }
+
   /** The computers this PC may take over (needs the team PIN). */
   linkList(pin) {
     return this.call("/api/bridge/link", { auth: false, headers: { "content-type": "application/json" }, body: JSON.stringify({ pin }) });
   }
 
   /** Take over the chosen computer: same name, same sheet tab. The old computer is switched off. */
-  link(pin, key) {
-    return this.call("/api/bridge/link", { auth: false, headers: { "content-type": "application/json" }, body: JSON.stringify({ pin, key }) });
+  link(pin, key, name) {
+    return this.call("/api/bridge/link", { auth: false, headers: { "content-type": "application/json" }, body: JSON.stringify({ pin, key, name }) });
   }
 
   /** "Sign in with Google": ask for an approval request, then wait until the person allows it on the website. */
@@ -78,12 +88,24 @@ export class Api {
     return this.call("/api/bridge/prefs", { method: "DELETE", timeoutMs: 15_000 });
   }
 
+  /** This PC's numbers, scores and rank (today, 7, 15 and 30 days). */
+  me() {
+    return this.call("/api/bridge/me", { method: "GET", timeoutMs: 30_000 });
+  }
+
   heartbeat(info) {
     return this.call("/api/bridge/heartbeat", { headers: { "content-type": "application/json" }, body: JSON.stringify({ version: this.version, ...info }), timeoutMs: 30_000 });
   }
 
   piece(data, mimeType, query) {
     return this.call(`/api/bridge/piece?${new URLSearchParams(query)}`, { headers: { "content-type": mimeType }, body: data, timeoutMs: 170_000 });
+  }
+
+  /** This PC's history on the website: files sent (newest first), or one file with its transcript. */
+  files(query = {}) {
+    const params = new URLSearchParams();
+    for (const [key, value] of Object.entries(query)) if (value !== undefined && value !== null && value !== "") params.set(key, String(value));
+    return this.call(`/api/bridge/files?${params}`, { method: "GET", timeoutMs: 30_000 });
   }
 
   complete(payload) {

@@ -104,6 +104,13 @@ function fakeSite({ down = false } = {}) {
       const patch = JSON.parse(body.toString());
       return reply(200, { ok: true, kind: "personal", account: "me@example.com", sheetEnabled: false, settings: { mode: patch.mode || "smart", language: "Bangla (Bangladesh)" }, choices: { modes: { smart: "Smart" }, languages: ["Hindi"] } });
     }
+    if (req.url === "/api/bridge/join") {
+      const { code, name, replace } = JSON.parse(body.toString());
+      if (code !== "ABCDE23456") return reply(403, { error: "This join code is wrong, was turned off or has expired." });
+      if (name === undefined) return reply(200, { team: "Sukun Life", once: false });
+      if (name === "Rahim" && !replace) return reply(409, { error: 'Sukun Life already has a computer called "Rahim".' });
+      return reply(200, { token: "a".repeat(64), deviceId: "j1", name, team: "Sukun Life", replaced: Boolean(replace) });
+    }
     if (state.reject401 && req.url !== "/api/bridge/pair") return reply(401, { error: "This PC was removed." });
     const url = new URL(req.url, "http://x");
     if (url.pathname === "/api/bridge/pair") {
@@ -119,6 +126,11 @@ function fakeSite({ down = false } = {}) {
     if (url.pathname === "/api/bridge/piece") {
       state.pieces.push({ type: req.headers["content-type"], bytes: body.length, duration: url.searchParams.get("duration"), language: url.searchParams.get("language") });
       return reply(200, { transcript: `piece ${state.pieces.length}`, segments: [], detectedLanguage: null });
+    }
+    if (url.pathname === "/api/bridge/files") {
+      const fp = url.searchParams.get("fingerprint");
+      if (fp) return fp === "f".repeat(32) ? reply(200, { fingerprint: fp, name: "call 1.mp3", status: "done", transcript: "হ্যালো" }) : reply(404, { error: "This file is not in this computer's history." });
+      return reply(200, { files: [{ fingerprint: "f".repeat(32), name: "call 1.mp3", status: "done", createdAt: 5, q: url.searchParams.get("q") }], more: false, total: 1 });
     }
     if (url.pathname === "/api/bridge/complete") {
       state.completes.push(JSON.parse(body.toString()));
@@ -397,8 +409,85 @@ test("newest files go first, and a piece that keeps failing steps aside instead 
   const busy = { piece: async () => { throw new ApiError("Gemini is busy", 503, true); } };
   const raw = path.join(dir, "raw.pcm");
   fs.writeFileSync(raw, Buffer.alloc(16000 * 2 * 3));
-  const processor = new Processor(busy, { sleepFn: () => new Promise((r) => setTimeout(r, 5)), patienceMs: 60 });
+  const processor = new Processor(busy, { sleepFn: () => new Promise((r) => setTimeout(r, 5)), patienceMs: 400 });
   const waits = [];
   await assert.rejects(() => processor.sendPiece(raw, { start: 0, end: 16000 * 3, offset: 0, duration: 3, index: 0 }, {}, (why) => waits.push(why)), /busy/);
   assert.ok(waits.length >= 1);
+});
+
+test("the window joins a team with a join code, asks before taking a used name, and keeps glass settings", async () => {
+  const site = await fakeSite();
+  const dir = tmp();
+  const store = new Store(path.join(dir, "data"));
+  store.saveConfig({ server: site.url });
+  const api = new Api(store, "test");
+  const bridge = new Bridge(store, api, { processor: new Processor(api), watcher: new Watcher(store, { stableMs: 0 }) });
+  const port = 47900 + Math.floor(Math.random() * 90);
+  const glassSeen = [];
+  const ui = await startUi(bridge, store, { port, onGlass: (g) => glassSeen.push(g) });
+  const post = (route, body) => fetch(`http://127.0.0.1:${port}${route}`, { method: "POST", headers: { "content-type": "application/json", "x-bridge": "1" }, body: JSON.stringify(body) });
+  try {
+    assert.equal((await post("/api/join-info", { code: "WRONG12345" })).status, 403);
+    assert.deepEqual(await (await post("/api/join-info", { code: "ABCDE23456" })).json(), { team: "Sukun Life", once: false });
+    const taken = await post("/api/join", { code: "ABCDE23456", name: "Rahim" });
+    assert.equal(taken.status, 409);
+    assert.equal(store.paired, false);
+    const joined = await (await post("/api/join", { code: "ABCDE23456", name: "Rahim", replace: true })).json();
+    assert.deepEqual([joined.name, joined.team, joined.replaced], ["Rahim", "Sukun Life", true]);
+    assert.equal(store.paired, true);
+    assert.equal(store.config.deviceKind, "team");
+
+    // Glass is off by default; turning it on starts with every place on, and each place can be switched alone.
+    let status = await (await fetch(`http://127.0.0.1:${port}/api/status`)).json();
+    assert.equal(status.glass.enabled, false);
+    assert.deepEqual(Object.keys(status.glassPlaces), ["window", "side", "cards", "setup", "wallpaper"]);
+    await post("/api/glass", { enabled: true });
+    const after = await (await post("/api/glass", { places: { side: false } })).json();
+    assert.equal(after.glass.enabled, true);
+    assert.equal(after.glass.places.side, false);
+    assert.equal(after.glass.places.window, true);
+    assert.equal(glassSeen.length, 2);
+    status = await (await fetch(`http://127.0.0.1:${port}/api/status`)).json();
+    assert.equal(status.glass.places.side, false);
+    assert.equal(new Store(path.join(dir, "data")).config.glass.enabled, true);
+  } finally {
+    ui.close();
+    site.server.close();
+  }
+});
+
+test("the History page lists this PC's files with transcripts, and falls back to the PC's own list when offline", async () => {
+  const site = await fakeSite();
+  const { store, bridge, folder } = await setup(site);
+  const port = 47900 + Math.floor(Math.random() * 90);
+  const ui = await startUi(bridge, store, { port });
+  const post = (route, body) => fetch(`http://127.0.0.1:${port}${route}`, { method: "POST", headers: { "content-type": "application/json", "x-bridge": "1" }, body: JSON.stringify(body) });
+  try {
+    const list = await (await post("/api/history", { q: "call" })).json();
+    assert.equal(list.total, 1);
+    assert.equal(list.files[0].q, "call");
+    const one = await (await post("/api/history/file", { fingerprint: "f".repeat(32) })).json();
+    assert.equal(one.transcript, "হ্যালো");
+    assert.equal((await post("/api/history/file", { fingerprint: "0".repeat(32) })).status, 404);
+    // Without the x-bridge header other websites cannot read the transcripts.
+    assert.equal((await fetch(`http://127.0.0.1:${port}/api/history`, { method: "POST", body: "{}" })).status, 403);
+
+    // Files waiting in line are listed by name.
+    fs.writeFileSync(path.join(folder, "next.mp3"), "x");
+    bridge.watcher.ready();
+    site.state.down = true;
+    await bridge.runOnce().catch(() => {});
+    assert.deepEqual(bridge.status.waitingFiles.map((f) => f.name), ["next.mp3"]);
+
+    // Offline: the list this PC keeps.
+    store.ledger[path.join(folder, "old.mp3")] = { size: 1, mtimeMs: 1, fingerprint: "e".repeat(32), state: "done", at: 10 };
+    store.ledger[path.join(folder, "bad.mp3")] = { size: 1, mtimeMs: 1, fingerprint: "d".repeat(32), state: "failed", error: "No audio", at: 20 };
+    store.saveConfig({ server: "http://127.0.0.1:1" });
+    const offline = await (await post("/api/history", {})).json();
+    assert.equal(offline.offline, true);
+    assert.deepEqual(offline.files.map((f) => [f.name, f.status]), [["bad.mp3", "failed"], ["old.mp3", "done"]]);
+  } finally {
+    ui.close();
+    site.server.close();
+  }
 });

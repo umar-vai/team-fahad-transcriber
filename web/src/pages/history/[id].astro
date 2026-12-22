@@ -36,9 +36,9 @@ const backLabel = workspace ? `${workspace.name} transcripts` : "History";
     <div>
       {workspace && <div class="eyebrow"><Icon name="users" size="sm" />{workspace.name}</div>}
       <p class="small-text" style="margin:0">
-        {SOURCE_LABEL[row.source_type] || row.source_type} ·
+        {SOURCE_LABEL[row.source_type] || row.source_type}{" · "}
         {isUrl ? <a href={row.source_ref} rel="noopener noreferrer" target="_blank">{row.source_ref}</a> : (row.source_ref || "")}
-        · <span data-time={row.created_at}></span>
+        {" · "}<span data-time={row.created_at}></span>
       </p>
     </div>
     {canEdit && (

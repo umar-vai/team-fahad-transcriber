@@ -16,6 +16,10 @@ const PIECE_PATIENCE_MS = 4 * 60_000;
 
 export class PermanentError extends Error {}
 
+/** Files made by the Bridge mic recorder are named "Mic recording <date>": the website counts them separately. */
+export const RECORDING_PREFIX = "Mic recording ";
+export const isRecording = (name) => String(name || "").startsWith(RECORDING_PREFIX);
+
 let lastWaitLog = 0;
 /** One log line a minute at most, so the log explains why a file is waiting without filling up. */
 function logWait(why, name) {
@@ -105,6 +109,7 @@ export class Processor {
         mtimeMs: file.mtimeMs,
         duration,
         language: locked || undefined,
+        source: isRecording(file.name) ? "recorder" : "folder",
         pieces: results.map(({ offset, duration: d, transcript, segments }) => ({ offset, duration: d, transcript, segments })),
       });
       return { status: "done", fingerprint: print };
@@ -116,7 +121,7 @@ export class Processor {
   /** Tell the website a file could not be transcribed, so it shows up as Failed instead of silently missing. */
   async reportFailed(file, error, fingerprintValue) {
     const print = fingerprintValue || fingerprint(file.path, file.size);
-    await this.api.complete({ failed: true, fingerprint: print, name: file.name, mtimeMs: file.mtimeMs, error: String(error).slice(0, 300) });
+    await this.api.complete({ failed: true, fingerprint: print, name: file.name, mtimeMs: file.mtimeMs, error: String(error).slice(0, 300), source: isRecording(file.name) ? "recorder" : "folder" });
     return print;
   }
 }

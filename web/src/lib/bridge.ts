@@ -4,7 +4,7 @@
  * audio is not stored. When all pieces are back, the PC sends them to /api/bridge/complete, which saves the
  * transcript to History and adds a row (with the date) to that PC's tab in Google Sheets.
  */
-import { env } from "cloudflare:workers";
+import { env, waitUntil } from "cloudflare:workers";
 import { LANGUAGES } from "./gemini";
 import { HttpError } from "./http";
 import { appendSheetRow, createSheetTab, replaceFailedRow, sheetRow, sheetsConfigured, type SheetTab } from "./sheets";
@@ -12,6 +12,40 @@ import { clock, mergePieces, speakerTranscript, type PieceResult } from "./segme
 import { dayFromName, dayOf } from "./autodrive";
 import type { BatchMode } from "../batch/runner";
 import { effectiveSpreadsheet, getWorkspace, type Workspace } from "./workspaces";
+import { mediaKind } from "./analytics";
+import { scoreFile } from "./scoring";
+
+/** Runs work after the reply is sent (scoring). Outside a request (tests) it simply runs on. */
+function background(work: Promise<unknown>): void {
+  const safe = work.catch((error) => console.error("Background work failed:", error));
+  try {
+    waitUntil(safe);
+  } catch {}
+}
+
+export const MAX_NAME_LENGTH = 60;
+
+/** A computer name as people type it: trimmed, single spaces, at most 60 characters. */
+export function cleanName(raw: unknown): string {
+  return String(raw ?? "").replace(/\s+/g, " ").trim().slice(0, MAX_NAME_LENGTH);
+}
+
+/** Two PCs of one team may not share a name: the name is how the dashboards and the sheet tell them apart. */
+async function assertNameFree(workspaceId: string, name: string, exceptId = ""): Promise<void> {
+  const taken = await env.DB.prepare("SELECT 1 AS x FROM bridge_devices WHERE kind = 'team' AND workspace_id = ? AND LOWER(name) = LOWER(?) AND id != ? LIMIT 1")
+    .bind(workspaceId, name, exceptId)
+    .first();
+  if (taken) throw new HttpError(409, `Another computer of this team is already called "${name}". Choose a different name.`);
+}
+
+/** Renames a PC (from the app or the website). The dashboards and History use the new name from now on. */
+export async function renameDevice(device: Pick<BridgeDevice, "id" | "kind" | "workspace_id">, raw: unknown): Promise<string> {
+  const name = cleanName(raw);
+  if (name.length < 2) throw new HttpError(400, "Give the computer a name of at least 2 characters.");
+  if (device.kind === "team") await assertNameFree(device.workspace_id || DEFAULT_WORKSPACE, name, device.id);
+  await env.DB.prepare("UPDATE bridge_devices SET name = ? WHERE id = ?").bind(name, device.id).run();
+  return name;
+}
 
 /** Team PCs made before teams existed belong to the original team. */
 const DEFAULT_WORKSPACE = "team-fahad";
@@ -90,7 +124,10 @@ export async function settingsFor(device: BridgeDevice): Promise<{ mode: string;
 /** What the app shows in its settings: choices only exist for what this kind of PC may change. */
 export async function deviceView(device: BridgeDevice) {
   const account = device.kind === "personal" ? await env.DB.prepare("SELECT email FROM users WHERE id = ?").bind(device.user_id).first<{ email: string }>() : null;
+  const workspace = device.kind === "team" ? await deviceWorkspace(device) : null;
   return {
+    name: device.name,
+    team: workspace?.name || null,
     kind: device.kind,
     account: account?.email || null,
     sheetEnabled: device.kind === "team" && Boolean(device.sheet_enabled),
@@ -100,7 +137,8 @@ export async function deviceView(device: BridgeDevice) {
 }
 
 /** The app changes its own settings: the sheet switch (team PC) or style and language (personal PC). */
-export async function saveDevicePrefs(device: BridgeDevice, patch: { sheet?: unknown; mode?: unknown; language?: unknown }): Promise<void> {
+export async function saveDevicePrefs(device: BridgeDevice, patch: { sheet?: unknown; mode?: unknown; language?: unknown; name?: unknown }): Promise<void> {
+  if (patch.name !== undefined) device.name = await renameDevice(device, patch.name);
   if (patch.sheet !== undefined && device.kind === "team") {
     await env.DB.prepare("UPDATE bridge_devices SET sheet_enabled = ? WHERE id = ?").bind(patch.sheet ? 1 : 0, device.id).run();
   }
@@ -266,6 +304,12 @@ async function checkLinkPin(rawPin: string): Promise<{ workspaceId: string; user
   throw new HttpError(403, locked ? `Too many wrong PINs. Try again in ${PIN_LOCK_MINUTES} minutes.` : "The PIN is wrong.");
 }
 
+/** The name of the team a PIN belongs to (shown in the app before linking). */
+export async function linkTeam(pin: string): Promise<string | null> {
+  const { workspaceId } = await checkLinkPin(pin);
+  return (await getWorkspace(workspaceId))?.name || null;
+}
+
 export interface LinkChoice {
   key: string;
   name: string;
@@ -290,12 +334,23 @@ export async function linkChoices(pin: string): Promise<LinkChoice[]> {
  * The new PC takes the place of the chosen computer: same name, same sheet tab, same History owner. A new token
  * replaces the old one, so a computer that was linked before stops working at once (only one PC per name).
  */
-export async function linkDevice(pin: string, key: string): Promise<{ token: string; deviceId: string; name: string }> {
+export async function linkDevice(pin: string, key: string, newName?: unknown): Promise<{ token: string; deviceId: string; name: string; team?: string }> {
   const { userId, workspaceId } = await checkLinkPin(pin);
   const [kind, id] = String(key || "").split(/:(.+)/);
   const token = randomToken(32);
   const tokenHash = await sha256(token);
   const now = Date.now();
+  if (kind === "new") {
+    // A brand new computer joins the team with the company code and the name it chose.
+    const name = cleanName(newName);
+    if (name.length < 2) throw new HttpError(400, "Give this computer a name of at least 2 characters, for example the representative's name.");
+    await assertNameFree(workspaceId, name);
+    const deviceId = crypto.randomUUID();
+    await env.DB.prepare("INSERT INTO bridge_devices (id, user_id, name, token_hash, created_at, last_seen_at, workspace_id) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .bind(deviceId, userId, name, tokenHash, now, now, workspaceId)
+      .run();
+    return { token, deviceId, name };
+  }
   if (kind === "device" && id) {
     const device = await env.DB.prepare("SELECT id, name FROM bridge_devices WHERE id = ? AND kind = 'team' AND workspace_id = ?").bind(id, workspaceId).first<{ id: string; name: string }>();
     if (!device) throw new HttpError(404, "This computer was removed from the website. Pick another one.");
@@ -319,6 +374,144 @@ export async function linkDevice(pin: string, key: string): Promise<{ token: str
     return { token, deviceId, name: computer.name };
   }
   throw new HttpError(400, "Pick a computer from the list.");
+}
+
+// ---------- Join codes (the desktop app's "Join a team") ----------
+
+export const INVITE_HOURS = 24;
+const JOIN_CODE_LENGTH = 10;
+
+/** A join code that is easy to read out and type: 10 characters without look-alikes. */
+function joinCode(): string {
+  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  const data = crypto.getRandomValues(new Uint8Array(JOIN_CODE_LENGTH));
+  return [...data].map((b) => alphabet[b % alphabet.length]).join("");
+}
+
+/** How a join code is shown: ABCDE-FGHJK. */
+export const showJoinCode = (code: string) => (code.length === JOIN_CODE_LENGTH ? `${code.slice(0, 5)}-${code.slice(5)}` : code);
+
+/** The code from what a person pasted: the code itself, or a link that carries it (?code=...). */
+export function joinCodeFrom(raw: unknown): string {
+  const text = String(raw ?? "").trim();
+  const fromLink = text.match(/[?&]code=([A-Za-z0-9-]+)/)?.[1];
+  return normalizeCode(fromLink || text);
+}
+
+/** The team's reusable join code (null when there is none). */
+export async function teamJoinCode(workspaceId: string): Promise<string | null> {
+  const row = await env.DB.prepare("SELECT join_code FROM workspaces WHERE id = ?").bind(workspaceId).first<{ join_code: string | null }>();
+  return row?.join_code || null;
+}
+
+/** A manager makes a new reusable code for the team. The old code stops working at once. */
+export async function makeTeamJoinCode(workspaceId: string, userId: string): Promise<{ code: string }> {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const code = joinCode();
+    try {
+      await env.DB.prepare("UPDATE workspaces SET join_code = ?, join_user_id = ? WHERE id = ?").bind(code, userId, workspaceId).run();
+      return { code };
+    } catch {
+      // Another team has this code (very unlikely): draw again.
+    }
+  }
+  throw new HttpError(500, "Could not make a code. Please try again.");
+}
+
+/** Turns the team's reusable code off. PCs that already joined keep working. */
+export async function removeTeamJoinCode(workspaceId: string): Promise<void> {
+  await env.DB.prepare("UPDATE workspaces SET join_code = NULL, join_user_id = NULL WHERE id = ?").bind(workspaceId).run();
+}
+
+/** A one-time code: one PC can join with it within 24 hours. Shown once, stored only as a hash. */
+export async function makeInviteCode(workspaceId: string, userId: string): Promise<{ code: string; expiresAt: number }> {
+  const now = Date.now();
+  await env.DB.prepare("DELETE FROM bridge_invites WHERE expires_at < ?").bind(now).run();
+  const code = joinCode();
+  const expiresAt = now + INVITE_HOURS * 3600_000;
+  await env.DB.prepare("INSERT INTO bridge_invites (code_hash, workspace_id, user_id, created_at, expires_at) VALUES (?, ?, ?, ?, ?)")
+    .bind(await sha256(code), workspaceId, userId, now, expiresAt)
+    .run();
+  return { code, expiresAt };
+}
+
+/** Wrong codes and PINs share one counter: too many wrong tries lock joining for a few minutes. */
+async function assertNotLocked(): Promise<void> {
+  const lock = await env.DB.prepare("SELECT link_locked_until FROM bridge_settings WHERE id = 1").first<any>();
+  const now = Date.now();
+  if (lock && lock.link_locked_until > now) throw new HttpError(429, `Too many wrong codes. Try again in ${Math.ceil((lock.link_locked_until - now) / 60_000)} minutes.`);
+}
+
+async function countWrongTry(message: string): Promise<never> {
+  const lock = await env.DB.prepare("SELECT link_fail_count FROM bridge_settings WHERE id = 1").first<any>();
+  const fails = Number(lock?.link_fail_count || 0) + 1;
+  const locked = fails >= MAX_PIN_FAILS;
+  await env.DB.prepare("UPDATE bridge_settings SET link_fail_count = ?, link_locked_until = ? WHERE id = 1").bind(locked ? 0 : fails, locked ? Date.now() + PIN_LOCK_MINUTES * 60_000 : 0).run();
+  throw new HttpError(403, locked ? `Too many wrong codes. Try again in ${PIN_LOCK_MINUTES} minutes.` : message);
+}
+
+interface JoinTarget {
+  workspaceId: string;
+  userId: string;
+  /** Set for a one-time code: the hash to claim when the PC really joins. */
+  inviteHash: string | null;
+}
+
+async function findJoinCode(raw: unknown): Promise<JoinTarget> {
+  await assertNotLocked();
+  const code = joinCodeFrom(raw);
+  if (code.length !== JOIN_CODE_LENGTH) throw new HttpError(400, "A join code has 10 letters and numbers, for example ABCDE-FGH23. You can also paste the whole link.");
+  const team = await env.DB.prepare("SELECT id, join_user_id FROM workspaces WHERE join_code = ? AND join_user_id IS NOT NULL").bind(code).first<{ id: string; join_user_id: string }>();
+  if (team) return { workspaceId: team.id, userId: team.join_user_id, inviteHash: null };
+  const hash = await sha256(code);
+  const invite = await env.DB.prepare("SELECT workspace_id, user_id FROM bridge_invites WHERE code_hash = ? AND expires_at >= ?").bind(hash, Date.now()).first<{ workspace_id: string; user_id: string }>();
+  if (invite) return { workspaceId: invite.workspace_id, userId: invite.user_id, inviteHash: hash };
+  return countWrongTry("This join code is wrong, was turned off or has expired. Ask your manager for a new one.");
+}
+
+/** What the app shows before joining: the team's name and whether the code works only once. */
+export async function joinInfo(raw: unknown): Promise<{ team: string; once: boolean }> {
+  const target = await findJoinCode(raw);
+  const workspace = await getWorkspace(target.workspaceId);
+  if (!workspace) throw new HttpError(404, "This team does not exist any more.");
+  if (!workspace.feature_bridge) throw new HttpError(403, "Bridge PCs are switched off for this team. Ask your manager.");
+  return { team: workspace.name, once: Boolean(target.inviteHash) };
+}
+
+/**
+ * A PC joins a team with a join code and the name it chose. When that name is already a computer of the team,
+ * the app must ask first ("replace": true): the PC then takes that computer's place (same name and sheet tab),
+ * which is how a reinstalled PC gets its old place back.
+ */
+export async function joinWithCode(raw: unknown, rawName: unknown, replace = false): Promise<{ token: string; deviceId: string; name: string; team: string; replaced: boolean }> {
+  const target = await findJoinCode(raw);
+  const workspace = await getWorkspace(target.workspaceId);
+  if (!workspace) throw new HttpError(404, "This team does not exist any more.");
+  if (!workspace.feature_bridge) throw new HttpError(403, "Bridge PCs are switched off for this team. Ask your manager.");
+  const name = cleanName(rawName);
+  if (name.length < 2) throw new HttpError(400, "Give this computer a name of at least 2 characters, for example your name.");
+  const existing = await env.DB.prepare("SELECT id, name FROM bridge_devices WHERE kind = 'team' AND workspace_id = ? AND LOWER(name) = LOWER(?) LIMIT 1")
+    .bind(target.workspaceId, name)
+    .first<{ id: string; name: string }>();
+  if (existing && !replace) throw new HttpError(409, `${workspace.name} already has a computer called "${existing.name}". Choose another name, or take its place (the other computer then stops sending files).`);
+  // A one-time code is used up here, before anything is created (deleting first makes it single use even if two PCs race).
+  if (target.inviteHash) {
+    const claimed = await env.DB.prepare("DELETE FROM bridge_invites WHERE code_hash = ? AND expires_at >= ? RETURNING workspace_id").bind(target.inviteHash, Date.now()).first();
+    if (!claimed) throw new HttpError(403, "This one-time code was just used by another computer. Ask your manager for a new one.");
+  }
+  await env.DB.prepare("UPDATE bridge_settings SET link_fail_count = 0 WHERE id = 1 AND link_fail_count > 0").run();
+  const token = randomToken(32);
+  const tokenHash = await sha256(token);
+  const now = Date.now();
+  if (existing) {
+    await env.DB.prepare("UPDATE bridge_devices SET token_hash = ?, last_seen_at = ?, queue_size = 0, current_file = NULL, last_error = NULL WHERE id = ?").bind(tokenHash, now, existing.id).run();
+    return { token, deviceId: existing.id, name: existing.name, team: workspace.name, replaced: true };
+  }
+  const deviceId = crypto.randomUUID();
+  await env.DB.prepare("INSERT INTO bridge_devices (id, user_id, name, token_hash, created_at, last_seen_at, workspace_id) VALUES (?, ?, ?, ?, ?, ?, ?)")
+    .bind(deviceId, target.userId, name, tokenHash, now, now, target.workspaceId)
+    .run();
+  return { token, deviceId, name, team: workspace.name, replaced: false };
 }
 
 // ---------- Device requests ----------
@@ -391,23 +584,24 @@ interface FileRow {
 }
 
 /** The file's row number, created once so every repeat (after a network error) lands on the same row. */
-async function claimRow(device: BridgeDevice, info: FileInfo, status: "done" | "failed", extra: { historyId?: string; words?: number; error?: string }): Promise<FileRow & { replacedFailed: boolean }> {
+async function claimRow(device: BridgeDevice, info: FileInfo, status: "done" | "failed", extra: { historyId?: string; words?: number; error?: string; duration?: number; source?: string }): Promise<FileRow & { replacedFailed: boolean }> {
   const existing = await env.DB.prepare("SELECT row_no, status, sheet_done, history_id FROM bridge_files WHERE device_id = ? AND fingerprint = ?").bind(device.id, info.fingerprint).first<FileRow>();
   if (existing) {
     // A failed file that later works: keep its row number and replace the Failed row.
     if (existing.status === "failed" && status === "done") {
-      await env.DB.prepare("UPDATE bridge_files SET status = 'done', history_id = ?, words = ?, error = NULL, sheet_done = 0 WHERE device_id = ? AND fingerprint = ?")
-        .bind(extra.historyId || null, extra.words || 0, device.id, info.fingerprint)
+      await env.DB.prepare("UPDATE bridge_files SET status = 'done', history_id = ?, words = ?, duration = ?, error = NULL, sheet_done = 0, score_state = NULL WHERE device_id = ? AND fingerprint = ?")
+        .bind(extra.historyId || null, extra.words || 0, extra.duration || null, device.id, info.fingerprint)
         .run();
       return { ...existing, status: "done", sheet_done: 0, history_id: extra.historyId || null, replacedFailed: true };
     }
     return { ...existing, replacedFailed: false };
   }
   await env.DB.prepare(
-    `INSERT OR IGNORE INTO bridge_files (device_id, fingerprint, name, file_day, status, row_no, history_id, words, error, created_at)
-     VALUES (?1, ?2, ?3, ?4, ?5, (SELECT COALESCE(MAX(row_no), 0) + 1 FROM bridge_files WHERE device_id = ?1), ?6, ?7, ?8, ?9)`,
+    `INSERT OR IGNORE INTO bridge_files (device_id, fingerprint, name, file_day, status, row_no, history_id, words, error, created_at, duration, media_kind, source, score_state)
+     VALUES (?1, ?2, ?3, ?4, ?5, (SELECT COALESCE(MAX(row_no), 0) + 1 FROM bridge_files WHERE device_id = ?1), ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)`,
   )
-    .bind(device.id, info.fingerprint, info.name, fileDay(info), status, extra.historyId || null, extra.words || 0, extra.error || null, Date.now())
+    .bind(device.id, info.fingerprint, info.name, fileDay(info), status, extra.historyId || null, extra.words || 0, extra.error || null, Date.now(),
+      extra.duration || null, mediaKind(info.name), extra.source === "recorder" ? "recorder" : "folder", status === "done" ? null : "skip")
     .run();
   const row = await env.DB.prepare("SELECT row_no, status, sheet_done, history_id FROM bridge_files WHERE device_id = ? AND fingerprint = ?").bind(device.id, info.fingerprint).first<FileRow>();
   return { ...row!, replacedFailed: false };
@@ -454,7 +648,8 @@ export async function completeFile(device: BridgeDevice, rawBody: any): Promise<
 
   const historyId = `bridge-${device.id}-${info.fingerprint}`;
   const words = (merged.transcript.match(/\S+/g) || []).length;
-  const file = await claimRow(device, info, "done", { historyId, words });
+  const source = rawBody?.source === "recorder" ? "recorder" : "folder";
+  const file = await claimRow(device, info, "done", { historyId, words, duration, source });
   if (file.status === "done" && file.sheet_done) return { ok: true, duplicate: true, words };
 
   const language = LANGUAGES[String(rawBody?.language || "")] ? String(rawBody.language) : settings.language;
@@ -479,6 +674,8 @@ export async function completeFile(device: BridgeDevice, rawBody: any): Promise<
     transcript: detailed && merged.segments.length ? speakerTranscript(merged.segments) : merged.transcript,
     date: day,
   });
+  // The fluency and proficiency score is worked out after the reply, so the PC does not wait for it.
+  background(scoreFile(device.id, info.fingerprint));
   return { ok: true, words };
 }
 
@@ -487,7 +684,7 @@ export async function failFile(device: BridgeDevice, rawBody: any, duration = 0)
   const info = readFileInfo(rawBody);
   const error = String(rawBody?.error || "Could not transcribe this file.").slice(0, 400);
   const settings = await settingsFor(device);
-  const file = await claimRow(device, info, "failed", { error });
+  const file = await claimRow(device, info, "failed", { error, duration, source: rawBody?.source });
   if (file.sheet_done) return { ok: true };
   await writeSheetRow(device, info, file, {
     index: file.row_no,
@@ -531,4 +728,62 @@ export async function knownFingerprints(device: BridgeDevice, list: unknown): Pr
     .bind(device.id, ...prints)
     .all<{ fingerprint: string }>();
   return rows.results.map((r) => r.fingerprint);
+}
+
+// ---------- This PC's own history (the History page of the Bridge app) ----------
+
+export interface DeviceFile {
+  fingerprint: string;
+  name: string;
+  day: string;
+  status: string;
+  error: string | null;
+  words: number;
+  duration: number | null;
+  source: string | null;
+  score: number | null;
+  createdAt: number;
+}
+
+/** The files this PC has sent, newest first, in pages of up to 100. Search by part of the file name. */
+export async function deviceFiles(device: BridgeDevice, opts: { q?: unknown; before?: unknown; limit?: unknown }): Promise<{ files: DeviceFile[]; more: boolean; total: number }> {
+  const limit = Math.max(1, Math.min(100, Number(opts.limit) || 50));
+  const before = Number(opts.before) > 0 ? Number(opts.before) : Number.MAX_SAFE_INTEGER;
+  const q = String(opts.q ?? "").trim().slice(0, 100);
+  const like = q ? `%${q.replace(/[\\%_]/g, (c) => "\\" + c)}%` : null;
+  const where = `device_id = ?1 AND (?2 IS NULL OR name LIKE ?2 ESCAPE '\\')`;
+  const rows = await env.DB.prepare(
+    `SELECT fingerprint, name, file_day, status, error, words, duration, source, score_overall, created_at FROM bridge_files
+     WHERE ${where} AND created_at < ?3 ORDER BY created_at DESC LIMIT ?4`,
+  ).bind(device.id, like, before, limit + 1).all<any>();
+  const count = await env.DB.prepare(`SELECT COUNT(*) AS n FROM bridge_files WHERE ${where}`).bind(device.id, like).first<{ n: number }>();
+  const list = rows.results.slice(0, limit).map((r) => ({
+    fingerprint: r.fingerprint, name: r.name, day: r.file_day, status: r.status, error: r.error || null, words: r.words || 0,
+    duration: r.duration ?? null, source: r.source || null, score: r.score_overall ?? null, createdAt: r.created_at,
+  }));
+  return { files: list, more: rows.results.length > limit, total: count?.n || 0 };
+}
+
+/** One file of this PC with its full transcript. Only this PC's own files can be read. */
+export async function deviceFile(device: BridgeDevice, rawFingerprint: unknown) {
+  const fingerprint = String(rawFingerprint || "");
+  if (!/^[a-f0-9]{16,64}$/.test(fingerprint)) throw new HttpError(400, "Missing file fingerprint.");
+  const row = await env.DB.prepare(
+    `SELECT f.fingerprint, f.name, f.file_day, f.status, f.error, f.words, f.duration, f.source, f.created_at,
+            f.score_fluency, f.score_proficiency, f.score_professional, f.score_overall, f.score_note,
+            t.transcript, t.segments_json, t.mode, t.language
+     FROM bridge_files f LEFT JOIN transcriptions t ON t.id = f.history_id
+     WHERE f.device_id = ? AND f.fingerprint = ?`,
+  ).bind(device.id, fingerprint).first<any>();
+  if (!row) throw new HttpError(404, "This file is not in this computer's history.");
+  let segments: unknown[] = [];
+  try {
+    segments = JSON.parse(row.segments_json || "[]");
+  } catch {}
+  return {
+    fingerprint: row.fingerprint, name: row.name, day: row.file_day, status: row.status, error: row.error || null, words: row.words || 0,
+    duration: row.duration ?? null, source: row.source || null, createdAt: row.created_at, mode: row.mode || null, language: row.language || null,
+    transcript: row.transcript || "", segments: Array.isArray(segments) ? segments : [],
+    scores: { fluency: row.score_fluency ?? null, proficiency: row.score_proficiency ?? null, professionalism: row.score_professional ?? null, overall: row.score_overall ?? null, note: row.score_note || null },
+  };
 }

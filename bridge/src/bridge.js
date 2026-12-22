@@ -20,7 +20,7 @@ export class Bridge {
     this.api = api;
     this.processor = processor;
     this.watcher = watcher;
-    this.status = { phase: "idle", current: null, detail: "", queue: 0, lastError: null, lastDone: [], online: true, needsPairing: false };
+    this.status = { phase: "idle", current: null, detail: "", queue: 0, lastError: null, lastDone: [], online: true, needsPairing: false, waitingFiles: [] };
     this.attempts = new Map();
     this.nextTry = new Map();
     this.lastBeat = 0;
@@ -73,7 +73,9 @@ export class Bridge {
     try {
       const info = await this.api.heartbeat({ folder: this.store.config.folder, queue: this.status.queue, current: this.status.current, error: this.status.lastError });
       this.settings = info.settings;
-      this.remote = { kind: info.kind, account: info.account, sheetEnabled: info.sheetEnabled, settings: info.settings, choices: info.choices };
+      this.remote = { kind: info.kind, account: info.account, sheetEnabled: info.sheetEnabled, settings: info.settings, choices: info.choices, team: info.team || null };
+      // The computer may have been renamed on the website.
+      if (info.name && info.name !== this.store.config.deviceName) this.store.saveConfig({ deviceName: info.name });
       this.status.online = true;
       this.status.needsPairing = false;
     } catch (error) {
@@ -81,14 +83,16 @@ export class Bridge {
     }
   }
 
+  /**
+   * No internet is not an error: the window and the website show "Offline" and files simply wait. Only real problems
+   * (a removed PC, a broken file, a server refusal) become lastError.
+   */
   noteApiError(error) {
     if (error instanceof ApiError) {
       this.status.online = error.status !== 0;
-      if (error.status === 401) {
-        this.status.needsPairing = true;
-        this.status.lastError = error.message;
-      } else if (error.status === 0) this.status.lastError = error.message;
-      else this.status.lastError = error.message;
+      if (error.status === 0) return;
+      if (error.status === 401) this.status.needsPairing = true;
+      this.status.lastError = error.message;
     } else this.status.lastError = String(error?.message || error);
   }
 
@@ -107,6 +111,8 @@ export class Bridge {
     const now = Date.now();
     const due = ready.filter((f) => (this.nextTry.get(f.path) || 0) <= now);
     this.status.queue = ready.length + waiting;
+    // The History page lists the files in line (names only, the first 50).
+    this.status.waitingFiles = ready.slice(0, 50).map((f) => ({ name: f.name, mtimeMs: f.mtimeMs, retryAt: this.nextTry.get(f.path) || 0, tries: this.attempts.get(f.path) || 0 }));
     if (!due.length) {
       this.status.phase = ready.length ? "retry-later" : "idle";
       this.status.current = null;

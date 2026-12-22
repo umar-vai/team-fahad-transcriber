@@ -46,7 +46,17 @@ export interface TranscribeResult {
 
 export type AudioInput =
   | { kind: "inline"; mimeType: string; data: ArrayBuffer }
-  | { kind: "youtube"; url: string; startSeconds?: number; endSeconds?: number };
+  | {
+      kind: "youtube";
+      url: string;
+      startSeconds?: number;
+      endSeconds?: number;
+      /** Epoch ms after which no new Gemini attempt is started (keeps server jobs inside their time limit). */
+      deadline?: number;
+    };
+
+/** Gemini fetches and watches the YouTube video itself, which takes longer than reading uploaded audio. */
+const YOUTUBE_TIMEOUT_MS = 115_000;
 
 // gemini-flash-latest is not first: it rejects minimal thinking, and with full thinking a
 // transcription request ran into a 125 second timeout (Worker logs, 2026-11-14).
@@ -68,6 +78,17 @@ interface GenerateOptions {
   fastThinking?: boolean;
   /** Caps runaway output (a model repeating lines until its limit can take minutes). */
   maxOutputTokens?: number;
+  /** Per-request timeout for generateContent (default 80 seconds). */
+  timeoutMs?: number;
+  /** Epoch ms: start no new attempt after this, and cut the last one short. */
+  deadline?: number;
+}
+
+/** Thrown when a request runs out of its time budget; the caller retries later. */
+export class GeminiDeadlineError extends Error {
+  constructor() {
+    super("Gemini timed out for this part (time budget used up); it will be tried again.");
+  }
 }
 
 export class GeminiError extends Error {
@@ -122,13 +143,13 @@ function sendViaRelay(url: string, key: string, method: string, body: string | u
   return env.GEMINI_RELAY!.getByName(name, { locationHint: "enam" }).send(url, key, method, body, timeoutMs);
 }
 
-async function geminiFetch(key: string, path: string, body?: unknown): Promise<any> {
+async function geminiFetch(key: string, path: string, body?: unknown, requestTimeoutMs?: number): Promise<any> {
   const base = env.GEMINI_API_BASE || DEFAULT_API; // Overridable for local tests only.
   const url = `${base}/${path}`;
   const method = body === undefined ? "GET" : "POST";
   const bodyText = body === undefined ? undefined : JSON.stringify(body);
   // Fail fast instead of waiting for Google's 125 second gateway timeout, so the next key is tried sooner.
-  const timeoutMs = body === undefined ? 20_000 : 80_000;
+  const timeoutMs = requestTimeoutMs ?? (body === undefined ? 20_000 : 80_000);
   const canRelay = Boolean(env.GEMINI_RELAY);
   let response = canRelay && relayFirst ? null : await sendDirect(url, key, method, bodyText, timeoutMs);
   if (canRelay && (!response || isLocationBlocked(response.status, response.text))) {
@@ -225,6 +246,9 @@ async function generateWithKey(
       if (options.mediaResolutionLow) generationConfig.mediaResolution = "MEDIA_RESOLUTION_LOW";
       if (options.maxOutputTokens) generationConfig.maxOutputTokens = options.maxOutputTokens;
       const started = Date.now();
+      const left = options.deadline ? options.deadline - started : Infinity;
+      if (left < 15_000) throw new GeminiDeadlineError();
+      const requestTimeout = Math.min(options.timeoutMs ?? 80_000, left);
       // One line per Gemini attempt in Cloudflare Worker logs, to see where time goes.
       const logAttempt = (status: string | number, payload?: any) => {
         const usage = payload?.usageMetadata || {};
@@ -238,7 +262,7 @@ async function generateWithKey(
         const payload = await geminiFetch(key, `models/${model}:generateContent`, {
           contents: [{ role: "user", parts }],
           generationConfig,
-        });
+        }, requestTimeout);
         logAttempt("ok", payload);
         const text = (payload.candidates?.[0]?.content?.parts || [])
           .filter((p: any) => !p.thought)
@@ -334,6 +358,7 @@ async function generate(
     try {
       return await generateWithKey(key, parts, options);
     } catch (error) {
+      if (error instanceof GeminiDeadlineError) throw error;
       if (error instanceof GeminiError && (error.status === 429 || error.status === 503)) {
         lastRateLimit = error;
         const daily = error.status === 429 && /per day|daily|rpd/i.test(error.message);
@@ -496,6 +521,10 @@ function audioParts(input: AudioInput): unknown[] {
   return [part];
 }
 
+function youtubeTiming(input: AudioInput): Pick<GenerateOptions, "timeoutMs" | "deadline"> {
+  return input.kind === "youtube" ? { timeoutMs: YOUTUBE_TIMEOUT_MS, deadline: input.deadline } : {};
+}
+
 function stripFences(text: string): string {
   return text.replace(/^```(?:json)?\s*/i, "").replace(/```\s*$/, "").trim();
 }
@@ -512,7 +541,7 @@ export async function transcribe(
   const prompt = buildPrompt(mode, languageCodes, vocabulary, strictRetry);
   const parts = [{ text: prompt }, ...audioParts(input)];
   const mediaResolutionLow = input.kind === "youtube";
-  const transcriptionOptions = { mediaResolutionLow, fastThinking: !strictRetry };
+  const transcriptionOptions = { mediaResolutionLow, fastThinking: !strictRetry, ...youtubeTiming(input) };
   const enforceLanguage = async (transcript: string): Promise<TranscribeResult | null> => {
     const issue = transcriptionQualityIssue(transcript, languageCodes);
     if (!issue) return null;
@@ -584,6 +613,7 @@ export async function transcribeShayari(
     mediaResolutionLow: input.kind === "youtube",
     fastThinking: !strictRetry,
     maxOutputTokens: SHAYARI_MAX_TOKENS,
+    ...youtubeTiming(input),
   });
   let payload: any;
   try {
@@ -632,4 +662,226 @@ ${bangla}`;
 export async function aiText(prompt: string): Promise<string> {
   const { text } = await generate([{ text: prompt }], { fastThinking: false });
   return text;
+}
+
+export interface SpeechScore {
+  fluency: number;
+  proficiency: number;
+  professionalism: number;
+  overall: number;
+  note: string;
+}
+
+const SCORE_SCHEMA = {
+  type: "OBJECT",
+  properties: {
+    fluency: { type: "INTEGER" },
+    proficiency: { type: "INTEGER" },
+    professionalism: { type: "INTEGER" },
+    note: { type: "STRING" },
+  },
+  required: ["fluency", "proficiency", "professionalism", "note"],
+};
+
+const clampScore = (value: unknown) => Math.max(0, Math.min(100, Math.round(Number(value) || 0)));
+
+/**
+ * Scores how well the representative (the staff member on the PC) speaks in one recorded call, from its transcript.
+ * Text only: the audio is not sent again, so this is fast and cheap.
+ */
+export async function scoreConversation(transcript: string): Promise<SpeechScore> {
+  const text = transcript.length > 40_000 ? `${transcript.slice(0, 30_000)}\n…\n${transcript.slice(-10_000)}` : transcript;
+  const prompt = `You review recorded calls of a customer service team. Below is the transcript of one recording made on a
+representative's computer. It may be in Bangla, English, Hindi, Urdu, Arabic or a mix.
+
+Score the REPRESENTATIVE (the staff member who serves the customer, not the customer) from 0 to 100:
+- fluency: speaks smoothly and clearly, complete sentences, few fillers, stops, repeats or broken phrases.
+- proficiency: knows the subject, answers correctly and confidently, explains well, solves the customer's need.
+- professionalism: polite greeting and closing, respectful tone, patience, no rude or careless words.
+
+Be fair and consistent: 85-100 excellent, 70-84 good, 50-69 needs practice, below 50 poor.
+If you cannot tell who the representative is, score the main speaker.
+"note" is one short sentence in simple English: the most useful advice for this representative.
+Return JSON only.
+
+TRANSCRIPT:
+${text}`;
+  const { text: answer } = await generate([{ text: prompt }], { schema: SCORE_SCHEMA, fastThinking: true, maxOutputTokens: 1024 });
+  let data: any;
+  try {
+    data = JSON.parse(stripFences(answer));
+  } catch {
+    throw new UserFacingError("The score could not be read.");
+  }
+  const fluency = clampScore(data.fluency);
+  const proficiency = clampScore(data.proficiency);
+  const professionalism = clampScore(data.professionalism);
+  return {
+    fluency,
+    proficiency,
+    professionalism,
+    overall: Math.round((fluency + proficiency + professionalism) / 3),
+    note: String(data.note || "").trim().slice(0, 300),
+  };
+}
+
+// ---------- Call center insights (SmartComm) ----------
+
+export const CALL_PURPOSES = ["new_inquiry", "booking", "follow_up", "reschedule_cancel", "complaint", "support", "other"] as const;
+export const CALL_OUTCOMES = ["booked", "interested", "follow_up", "not_interested", "info_only", "complaint", "other"] as const;
+export const OBJECTIONS = ["price", "location", "timing", "trust", "family", "not_needed", "competitor", "unclear_info", "other"] as const;
+const LOST_REASONS = [...OBJECTIONS, "none"] as const;
+const SENTIMENTS = ["positive", "neutral", "negative"] as const;
+const PRIORITIES = ["high", "medium", "low"] as const;
+
+export interface CallInsight {
+  summary: string;
+  customer_name: string;
+  customer_need: string;
+  services: string[];
+  purpose: (typeof CALL_PURPOSES)[number];
+  outcome: (typeof CALL_OUTCOMES)[number];
+  chance: number;
+  sentiment: (typeof SENTIMENTS)[number];
+  price_objection: boolean;
+  price_detail: string;
+  objections: (typeof OBJECTIONS)[number][];
+  lost_reason: (typeof LOST_REASONS)[number];
+  lost_detail: string;
+  callback: boolean;
+  callback_reason: string;
+  callback_priority: (typeof PRIORITIES)[number];
+  next_step: string;
+  missed_opportunity: string;
+  agent: { greeting: number; understanding: number; knowledge: number; selling: number; politeness: number; closing: number; overall: number; strength: string; improve: string };
+}
+
+const str = { type: "STRING" };
+const int = { type: "INTEGER" };
+const bool = { type: "BOOLEAN" };
+const oneOf = (values: readonly string[]) => ({ type: "STRING", enum: [...values] });
+const CALL_SCHEMA = {
+  type: "OBJECT",
+  properties: {
+    summary: str,
+    customer_name: str,
+    customer_need: str,
+    services: { type: "ARRAY", items: str },
+    purpose: oneOf(CALL_PURPOSES),
+    outcome: oneOf(CALL_OUTCOMES),
+    chance: int,
+    sentiment: oneOf(SENTIMENTS),
+    price_objection: bool,
+    price_detail: str,
+    objections: { type: "ARRAY", items: oneOf(OBJECTIONS) },
+    lost_reason: oneOf(LOST_REASONS),
+    lost_detail: str,
+    callback: bool,
+    callback_reason: str,
+    callback_priority: oneOf(PRIORITIES),
+    next_step: str,
+    missed_opportunity: str,
+    agent: {
+      type: "OBJECT",
+      properties: { greeting: int, understanding: int, knowledge: int, selling: int, politeness: int, closing: int, strength: str, improve: str },
+      required: ["greeting", "understanding", "knowledge", "selling", "politeness", "closing", "strength", "improve"],
+    },
+  },
+  required: ["summary", "customer_need", "services", "purpose", "outcome", "chance", "sentiment", "price_objection", "objections", "lost_reason", "callback", "callback_priority", "agent"],
+};
+
+const pick = <T extends string>(values: readonly T[], value: unknown, fallback: T): T => (values.includes(value as T) ? (value as T) : fallback);
+const line = (value: unknown, max = 400) => String(value ?? "").replace(/\s+/g, " ").trim().slice(0, max);
+
+/** Turns the model's answer into a safe, complete insight (wrong or missing values get defaults). */
+export function cleanInsight(data: any): CallInsight {
+  const a = data?.agent || {};
+  const scores = ["greeting", "understanding", "knowledge", "selling", "politeness", "closing"].map((k) => clampScore(a[k]));
+  const services = [...new Set((Array.isArray(data?.services) ? data.services : []).map((s: unknown) => line(s, 60)).filter(Boolean))].slice(0, 6) as string[];
+  const objections = [...new Set((Array.isArray(data?.objections) ? data.objections : []).filter((o: unknown) => OBJECTIONS.includes(o as any)))] as CallInsight["objections"];
+  const outcome = pick(CALL_OUTCOMES, data?.outcome, "other");
+  const priceObjection = Boolean(data?.price_objection) || objections.includes("price");
+  if (priceObjection && !objections.includes("price")) objections.unshift("price");
+  return {
+    summary: line(data?.summary, 600),
+    customer_name: line(data?.customer_name, 80),
+    customer_need: line(data?.customer_need, 300),
+    services,
+    purpose: pick(CALL_PURPOSES, data?.purpose, "other"),
+    outcome,
+    chance: outcome === "booked" ? 100 : clampScore(data?.chance),
+    sentiment: pick(SENTIMENTS, data?.sentiment, "neutral"),
+    price_objection: priceObjection,
+    price_detail: line(data?.price_detail, 300),
+    objections,
+    lost_reason: outcome === "booked" ? "none" : pick(LOST_REASONS, data?.lost_reason, "none"),
+    lost_detail: outcome === "booked" ? "" : line(data?.lost_detail, 300),
+    callback: Boolean(data?.callback),
+    callback_reason: line(data?.callback_reason, 300),
+    callback_priority: pick(PRIORITIES, data?.callback_priority, "medium"),
+    next_step: line(data?.next_step, 300),
+    missed_opportunity: line(data?.missed_opportunity, 300),
+    agent: {
+      greeting: scores[0],
+      understanding: scores[1],
+      knowledge: scores[2],
+      selling: scores[3],
+      politeness: scores[4],
+      closing: scores[5],
+      overall: Math.round(scores.reduce((t, v) => t + v, 0) / scores.length),
+      strength: line(a.strength, 300),
+      improve: line(a.improve, 300),
+    },
+  };
+}
+
+/**
+ * Reads one call center call (agent and customer) and returns what the business needs to know: what the customer
+ * wants, how likely they are to book, their objections, whether to call back, and how well the agent did.
+ * Text only (the transcript), so it is fast and cheap. `knownServices` keeps service names the same across calls.
+ */
+export async function analyzeCall(
+  transcript: string,
+  meta: { business: string; callType: string; duration: number; knownServices: string[] },
+): Promise<CallInsight> {
+  const text = transcript.length > 40_000 ? `${transcript.slice(0, 30_000)}\n…\n${transcript.slice(-10_000)}` : transcript;
+  const known = meta.knownServices.length ? `\nService names already used for this business (reuse the same name when it is the same service): ${meta.knownServices.join(", ")}.` : "";
+  const prompt = `You are a sales and customer service analyst for "${meta.business}", a business in Bangladesh.
+Below is the transcript of one ${meta.callType === "outgoing" ? "OUTGOING call (the agent called the customer)" : "INCOMING call (the customer called)"}
+between a call center AGENT of the business and a CUSTOMER, about ${Math.round(meta.duration / 60) || 1} minute(s) long.
+It is mostly Bangla and may mix English, Hindi, Urdu or Arabic. Speaker labels may be wrong: decide from what is said.
+
+Fill every field. Write all free text in simple Bangla (বাংলা), short and concrete. Use "" when something is not said.
+- summary: 1 or 2 sentences: what happened in the call.
+- customer_name: only if said in the call.
+- customer_need: what the customer wants or their problem.
+- services: the services or products the customer asked about, each as a short name (2 to 4 words).${known}
+- purpose: why the call happened.
+- outcome: booked = the customer booked or confirmed a service or purchase; interested = positive but did not book yet;
+  follow_up = asked to be called later or will decide later; not_interested = refused; info_only = only asked for information;
+  complaint = a complaint about a service; other.
+- chance: 0 to 100, how likely this customer is to book or buy soon (booked = 100).
+- sentiment: the customer's mood at the end of the call.
+- price_objection: true when the customer found the price too high, asked for a discount or hesitated because of cost. price_detail: what they said.
+- objections: every reason the customer hesitated.
+- lost_reason: the main reason the customer did not book (none when booked or no reason). lost_detail: in their words.
+- callback: true when someone should call this customer again (interested but not booked, asked for a call back, unanswered question,
+  complaint not solved, a good lead that was lost). callback_reason: why, and what to say. callback_priority: high for hot leads.
+- next_step: the best next action for the business.
+- missed_opportunity: what the agent could have done to win this customer ("" if nothing).
+- agent: score the AGENT 0 to 100 (85-100 excellent, 70-84 good, 50-69 needs practice, below 50 poor):
+  greeting (polite opening, introduces the business), understanding (listens, asks the right questions),
+  knowledge (explains the service, price and process correctly), selling (builds value, handles objections, guides to booking),
+  politeness (respectful, patient tone), closing (clear next step, confirms booking or follow up).
+  strength: what the agent did best. improve: the one most useful advice.
+Return JSON only.
+
+TRANSCRIPT:
+${text}`;
+  const { text: answer } = await generate([{ text: prompt }], { schema: CALL_SCHEMA, fastThinking: true, maxOutputTokens: 4096 });
+  try {
+    return cleanInsight(JSON.parse(stripFences(answer)));
+  } catch {
+    throw new UserFacingError("The call analysis could not be read.");
+  }
 }

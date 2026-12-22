@@ -72,10 +72,15 @@ test("Facebook requests identify the app and retry an empty Reel embed as the sa
 test("Instagram uses the public media result for the requested Reel", async (t) => {
   const shortcode = "CDUMkliABpa";
   const calls = mockFetch(t, [
-    () => new Response('["LSD",[],{"token":"public-token"}]'),
+    (url, options) => {
+      // Without a user-agent Instagram redirects to facebook.com/unsupportedbrowser.
+      assert.equal(new Headers(options.headers).get("user-agent"), "TEAMCRIBER/1.0");
+      return new Response('["LSD",[],{"token":"public-token"}]');
+    },
     (url, options) => {
       assert.equal(url.pathname, "/api/graphql");
       assert.equal(options.method, "POST");
+      assert.equal(new Headers(options.headers).get("user-agent"), "TEAMCRIBER/1.0");
       assert.equal(JSON.parse(options.body.get("variables")).media_id, "2365570995034528346");
       return Response.json({ data: { xig_polaris_media: {
         code: shortcode,

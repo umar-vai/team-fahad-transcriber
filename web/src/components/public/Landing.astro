@@ -65,7 +65,7 @@ const langs = ["বাংলা", "English", "العربية", "हिन्द�
             <span class="pill good">Done in 48s</span>
           </div>
           <div class="demo-wave">
-            {Array.from({ length: 44 }, (_, i) => <span style={`--h:${Math.round(18 + 70 * Math.abs(Math.sin(i * 0.7) * Math.cos(i * 0.23)))}%;--d:${(i % 11) * 0.09}s`}></span>)}
+            {Array.from({ length: 44 }, (_, i) => <span style={`--h:${Math.round(18 + 70 * Math.abs(Math.sin(i * 0.7) * Math.cos(i * 0.23)))}%`}></span>)}
           </div>
           <div class="demo-lines">
             <div class="demo-line"><span class="t">00:02</span><span class="sp a">Speaker 1</span><p>আসসালামু আলাইকুম, ডাক্তার সাহেব। আমার কয়েক দিন ধরে মাথা ব্যথা।</p></div>
@@ -77,7 +77,7 @@ const langs = ["বাংলা", "English", "العربية", "हिन्द�
           </div>
         </div>
         <div class="lang-orbit">
-          {langs.map((l, i) => <span style={`--i:${i}`}>{l}</span>)}
+          {langs.map((l) => <span>{l}</span>)}
         </div>
       </div>
     </div>

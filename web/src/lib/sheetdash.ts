@@ -177,6 +177,52 @@ async function loadInput(now: number, accounts: DriveConnection[]): Promise<Dash
   return { today: dayOf(now), computers, files };
 }
 
+
+/** Read only identifying/status columns; never fetch transcript text or customer numbers for a dashboard. */
+type LogRows = { title: string; rows: unknown[][] };
+export function summarizeSheetLogs(today: string, tabs: LogRows[]): { input: DashInput; smartCalls: number } {
+  const files = new Map<string, DashInput["files"][number]>();
+  const computers = new Map<string, DashInput["computers"][number]>();
+  const smart = new Set<string>();
+  for (const tab of tabs) {
+    const header = (tab.rows[0] || []).map(String);
+    if (/^SmartComm calls(?: \(\d+\))?$/.test(tab.title) && header[2] === "Call ID" && header[4] === "Agent") {
+      for (const row of tab.rows.slice(1)) if (String(row[2] ?? "").trim()) smart.add(String(row[2]).trim());
+      continue;
+    }
+    const lead = header[0] === "Date" ? 1 : 0;
+    if (header[lead] !== "No." || header[lead + 1] !== "Title" || header[lead + 4] !== "Status" || header[lead + 6] !== "Drive file") continue;
+    const computerId = tab.title;
+    computers.set(computerId, { id: computerId, name: tab.title, totalFiles: 0 });
+    for (const row of tab.rows.slice(1)) {
+      const name = String(row[lead + 1] ?? "").trim();
+      if (!name || !String(row[lead] ?? "").trim()) continue;
+      const status = String(row[lead + 4] ?? "").toLowerCase();
+      const state: FileState = status === "done" ? "done" : status === "failed" ? "failed" : "waiting";
+      const day = lead ? String(row[0] ?? "") : "";
+      const driveId = String(row[lead + 6] ?? "").match(/drive\.google\.com\/file\/d\/([\w-]+)/)?.[1];
+      const key = driveId ? "drive:" + driveId : "log:" + [tab.title, day, name, String(row[lead + 2] ?? "")].join("|");
+      const previous = files.get(key);
+      if (previous && (previous.state === "done" || state !== "done")) continue;
+      files.set(key, { id: driveId || key, computerId, day, state, name, folder: name.includes(" / ") ? name.split(" / ")[0] : undefined, error: state === "failed" ? "Marked Failed in transcription log" : undefined });
+    }
+  }
+  return { input: { today, computers: [...computers.values()], files: [...files.values()] }, smartCalls: smart.size };
+}
+async function readLogRows(base: string, id: string, tabs: { title: string }[]): Promise<LogRows[]> {
+  const result: LogRows[] = [];
+  const quoted = (s: string) => "'" + s.replace(/'/g, "''") + "'";
+  for (let i = 0; i < tabs.length; i += 20) {
+    const chunk = tabs.slice(i, i + 20);
+    const query = new URLSearchParams();
+    for (const tab of chunk) query.append("ranges", quoted(tab.title) + (/^SmartComm calls(?: \(\d+\))?$/.test(tab.title) ? "!A1:E" : "!A1:H"));
+    const response = await googleApi(`${base}/${id}/values:batchGet?${query}`);
+    const ranges = response.valueRanges || [];
+    for (let j = 0; j < chunk.length; j++) result.push({ title: chunk[j].title, rows: ranges[j]?.values || [] });
+  }
+  return result;
+}
+
 // ---------- Writing the sheet ----------
 
 const NAVY = { red: 0.15, green: 0.17, blue: 0.32 };
@@ -197,7 +243,7 @@ const head = (label: string): Cell =>
   text(label, { backgroundColor: NAVY, textFormat: { bold: true, foregroundColor: { red: 1, green: 1, blue: 1 } }, horizontalAlignment: "CENTER", verticalAlignment: "MIDDLE" });
 
 /** Build the cell grid. Returns the rows and where the tables start, for the charts. */
-export function buildGrid(summary: DashSummary, updated: string) {
+export function buildGrid(summary: DashSummary, updated: string, logs?: { smartCalls: number; scan: DashSummary }) {
   const grid: Cell[][] = [];
   const add = (...cells: Cell[]) => grid.push(cells);
   const blank = () => grid.push([]);
@@ -205,20 +251,20 @@ export function buildGrid(summary: DashSummary, updated: string) {
   const t = summary.totals;
 
   add(text("TEAMCRIBER · Dashboard", { textFormat: { bold: true, fontSize: 20, foregroundColor: NAVY } }));
-  add(text(`Updated ${updated} (Bangladesh time). Rewritten automatically after every nightly job.`, { textFormat: { italic: true, foregroundColor: { red: 0.4, green: 0.4, blue: 0.45 } } }));
+  add(text(`Updated ${updated} (Bangladesh time). ${logs ? "Primary figures: saved transcription logs; Drive scan shown separately." : "Drive batch scan only."}`, { textFormat: { italic: true, foregroundColor: { red: 0.4, green: 0.4, blue: 0.45 } } }));
   blank();
   const tile = (label: string, color: Cell) => text(label, { backgroundColor: LAVENDER, textFormat: { bold: true, fontSize: 10, foregroundColor: color }, horizontalAlignment: "CENTER" });
   const big = (value: number, color: Cell, pct = false) =>
     num(value, { backgroundColor: LAVENDER, textFormat: { bold: true, fontSize: 24, foregroundColor: color }, horizontalAlignment: "CENTER", ...(pct ? { numberFormat: { type: "PERCENT", pattern: "0%" } } : {}) });
-  add(tile("COMPUTERS", NAVY), tile("RECORDED", NAVY), tile("TRANSCRIBED", GREEN), tile("WAITING", AMBER), tile("FAILED", RED), tile("DONE", NAVY));
-  add(big(t.computers, NAVY), big(t.recorded, NAVY), big(t.done, GREEN), big(t.waiting, AMBER), big(t.failed, RED), big(t.percent, NAVY, true));
+  add(tile(logs ? "LOG TABS" : "COMPUTERS", NAVY), tile(logs ? "LOGGED FILES" : "RECORDED", NAVY), tile("TRANSCRIBED", GREEN), tile(logs ? "WAITING (LOG)" : "WAITING", AMBER), tile("FAILED", RED), tile("DONE", NAVY), ...(logs ? [{}, tile("SMARTCOMM CALLS", NAVY), tile("EXPORTED DONE", GREEN)] : []));
+  add(big(t.computers, NAVY), big(t.recorded, NAVY), big(t.done, GREEN), big(t.waiting, AMBER), big(t.failed, RED), big(t.percent, NAVY, true), ...(logs ? [{}, big(logs.smartCalls, NAVY), big(logs.smartCalls, GREEN)] : []));
   blank();
 
   // Two charts sit here (rows 7 to 23).
   const chartsRow = grid.length;
   for (let i = 0; i < 17; i++) blank();
 
-  section("By computer");
+  section(logs ? "By transcription log tab" : "By computer");
   const computerHeader = grid.length;
   add(head("Computer"), head("Recorded"), head("Transcribed"), head("Waiting"), head("Failed"), head("Done %"), head("Recorded today"));
   summary.rows.forEach((row, i) => {
@@ -275,7 +321,14 @@ export function buildGrid(summary: DashSummary, updated: string) {
   add(head("Computer"), head("Date"), head("File"), head("Reason"));
   if (!summary.failedFiles.length) add(text("No failed files.", { textFormat: { foregroundColor: GREEN, bold: true } }));
   for (const f of summary.failedFiles) {
-    add(text(f.computer), text(f.day), link(`https://drive.google.com/file/d/${f.fileId}/view`, f.name || f.fileId), text(f.error.slice(0, 300), { textFormat: { foregroundColor: RED } }));
+    add(text(f.computer), text(f.day), f.fileId.startsWith("log:") ? text(f.name) : link(`https://drive.google.com/file/d/${f.fileId}/view`, f.name || f.fileId), text(f.error.slice(0, 300), { textFormat: { foregroundColor: RED } }));
+  }
+  if (logs) {
+    blank();
+    section("Drive batch scan only (separate source; do not add to logged files)");
+    add(head("Computers"), head("Recorded"), head("Done"), head("Waiting"), head("Failed"));
+    const d = logs.scan.totals;
+    add(num(d.computers), num(d.recorded), num(d.done), num(d.waiting), num(d.failed));
   }
   return { grid, chartsRow, computerHeader, dayHeader, computerCount: summary.rows.length, dayCount: summary.days.length };
 }
@@ -333,12 +386,25 @@ export async function refreshSheetDashboard(now = Date.now(), accountId?: string
 async function writeDashboard(id: string, accounts: DriveConnection[], now: number): Promise<string> {
   const tabTitle = DASHBOARD_TAB;
   const base = env.SHEETS_API_BASE || API;
-  const summary = summarize(await loadInput(now, accounts));
+  const scan = summarize(await loadInput(now, accounts));
+  let summary = scan;
+  let logs: { smartCalls: number; scan: DashSummary } | undefined;
   const updated = new Date(now + 6 * 3600_000).toISOString().slice(0, 16).replace("T", " ");
-  const built = buildGrid(summary, updated);
   const oldTabs = new Set(accounts.map((a) => `${DASHBOARD_TAB} ${a.google_email.split("@")[0]}`.slice(0, 100)));
 
   const meta = await googleApi(`${base}/${id}?fields=sheets(properties(sheetId,title),charts(chartId))`);
+  try {
+    const tabs = (meta.sheets || []).map((s: any) => ({ title: String(s.properties?.title || "") }))
+      .filter((s: { title: string }) => s.title && !s.title.startsWith(DASHBOARD_TAB) && !s.title.startsWith("Agent -"));
+    const parsed = summarizeSheetLogs(dayOf(now), await readLogRows(base, id, tabs));
+    if (parsed.input.files.length || parsed.smartCalls) {
+      summary = summarize(parsed.input);
+      logs = { smartCalls: parsed.smartCalls, scan };
+    }
+  } catch (error) {
+    console.warn("Dashboard transcription log read failed; using Drive batch scan only:", error);
+  }
+  const built = buildGrid(summary, updated, logs);
   const stale = (meta.sheets || []).filter((x: any) => oldTabs.has(x.properties?.title) && x.properties?.title !== tabTitle);
   let sheet = (meta.sheets || []).find((s: any) => s.properties?.title === tabTitle);
   if (!sheet) {
@@ -348,7 +414,7 @@ async function writeDashboard(id: string, accounts: DriveConnection[], now: numb
     sheet = { properties: { sheetId: added.replies?.[0]?.addSheet?.properties?.sheetId }, charts: [] };
   }
   const sheetId = Number(sheet.properties.sheetId);
-  const columns = 5 + summary.rows.length;
+  const columns = Math.max(9, 5 + summary.rows.length);
   const widths = [170, 95, 110, 95, 95, 95, 130];
   const dayHeaderRow = built.dayHeader;
 

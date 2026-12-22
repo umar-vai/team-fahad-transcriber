@@ -1,7 +1,7 @@
 /** Main page controller: files, links and live voice. */
 import { LiveStt } from "./livestt";
 import { decodeMp4ToMono, decodeToMono, encodeWav, isMp4, hasSound, LiveRecorder, PIECE_SECONDS, splitIntoPieces, type Piece } from "./audio";
-import { makeDocx, makeZip, download, mergePieces, safeName, speakerTranscript, toSrt, toVtt, type PieceResult, type Result, type Segment } from "./format";
+import { makeDocx, makeZip, download, mergePieces, safeName, scrollMode, speakerTranscript, toSrt, toVtt, type PieceResult, type Result, type Segment } from "./format";
 import { initResults, refreshResult, showResult } from "./results";
 import { inferBanglaLanguage } from "../lib/transcription-quality";
 import { formatShayari, mergeShayari } from "../lib/shayari";
@@ -475,6 +475,87 @@ function resultFromHistory(row: any): Result {
   };
 }
 
+function youtubeVideoId(raw: string): string | null {
+  try {
+    const url = new URL(raw);
+    const host = url.hostname.replace(/^www\.|^m\.|^music\./, "");
+    if (host === "youtu.be") return url.pathname.slice(1).split("/")[0] || null;
+    if (host === "youtube.com" || host === "youtube-nocookie.com") {
+      if (url.searchParams.get("v")) return url.searchParams.get("v");
+      return url.pathname.match(/^\/(?:shorts|live|embed)\/([\w-]{6,})/)?.[1] || null;
+    }
+  } catch {}
+  return null;
+}
+
+let youtubeApi: Promise<any> | null = null;
+
+function loadYoutubeApi(): Promise<any> {
+  const w = window as any;
+  if (w.YT?.Player) return Promise.resolve(w.YT);
+  youtubeApi ||= new Promise((resolve, reject) => {
+    const previous = w.onYouTubeIframeAPIReady;
+    w.onYouTubeIframeAPIReady = () => {
+      previous?.();
+      resolve(w.YT);
+    };
+    const script = document.createElement("script");
+    script.src = "https://www.youtube.com/iframe_api";
+    script.onerror = () => {
+      youtubeApi = null;
+      reject(new Error("YouTube player did not load"));
+    };
+    document.head.appendChild(script);
+  });
+  return youtubeApi;
+}
+
+/**
+ * Length of a YouTube video in seconds, read with YouTube's own embed player in this browser.
+ * The server often cannot read it (YouTube shows its bot check to servers), and the length
+ * is what lets the server split a long video into parts that Gemini reads side by side.
+ */
+async function youtubeDuration(url: string): Promise<number | null> {
+  const id = youtubeVideoId(url);
+  if (!id) return null;
+  let host: HTMLDivElement | null = null;
+  let player: any = null;
+  let finished = false;
+  const attempt = (async () => {
+    const YT = await loadYoutubeApi();
+    if (finished) return null;
+    host = document.createElement("div");
+    host.style.cssText = "position:fixed;left:-9999px;top:0;width:200px;height:120px;opacity:0;pointer-events:none";
+    const target = document.createElement("div");
+    host.appendChild(target);
+    document.body.appendChild(host);
+    await new Promise<void>((resolve, reject) => {
+      player = new YT.Player(target, {
+        videoId: id,
+        playerVars: { autoplay: 0, controls: 0 },
+        events: { onReady: () => resolve(), onError: () => reject(new Error("not embeddable")) },
+      });
+    });
+    for (let i = 0; i < 20; i++) {
+      const seconds = Number(player.getDuration?.());
+      if (seconds > 0) return seconds;
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    return null;
+  })();
+  try {
+    return await Promise.race([attempt, new Promise<null>((resolve) => setTimeout(() => resolve(null), 10_000))]);
+  } catch {
+    return null;
+  } finally {
+    finished = true;
+    try {
+      player?.destroy?.();
+    } catch {}
+    (host as HTMLDivElement | null)?.remove();
+  }
+}
+
 /** Poll a server job until it is finished; the job itself does not depend on this page. */
 async function waitForLinkJob(item: QueueItem): Promise<Result> {
   let misses = 0;
@@ -513,7 +594,8 @@ async function runLinkItem(item: QueueItem): Promise<void> {
   renderQueue();
   try {
     if (!item.jobId) {
-      const job = await postJson("/api/jobs", { url: item.url, ...item.settings });
+      const duration = await youtubeDuration(item.url!);
+      const job = await postJson("/api/jobs", { url: item.url, duration, ...item.settings });
       item.jobId = job.id;
       if (job.title) item.name = job.title;
       rememberJob({ jobId: job.id, name: item.name, url: item.url!, settings: item.settings });
@@ -565,6 +647,11 @@ let livePending: Promise<void>[] = [];
 let liveTimer = 0;
 let liveStt: LiveStt | null = null;
 let livePartial = "";
+/** The start label with its icon, to put back after recording. */
+let liveLabel = "";
+
+/** Place a .live progress bar at a fraction (0 to 1). */
+const slide = (fraction: number) => `translateX(${Math.round(Math.min(1, Math.max(0, fraction)) * 100) - 100}%)`;
 
 function renderLive(): void {
   const box = $("live-text");
@@ -637,13 +724,14 @@ async function toggleLive(): Promise<void> {
       return;
     }
     refreshButtons();
+    liveLabel = button.innerHTML;
     button.textContent = "Stop recording";
     renderLive();
     liveTimer = window.setInterval(() => {
       if (!recorder) return;
       const seconds = Math.floor(recorder.elapsed);
       $("live-state").innerHTML = `<span class="live-dot"></span> Recording ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
-      ($("live-level") as HTMLDivElement).style.width = `${Math.min(100, recorder.level * 140)}%`;
+      $("live-level").style.transform = slide(recorder.level * 1.4);
     }, 150);
     return;
   }
@@ -658,10 +746,10 @@ async function toggleLive(): Promise<void> {
     liveStt = null;
     livePartial = "";
   }
-  ($("live-level") as HTMLDivElement).style.width = "0";
+  $("live-level").style.transform = slide(0);
   await Promise.allSettled(livePending);
   button.disabled = false;
-  button.textContent = "Start recording";
+  button.innerHTML = liveLabel;
   $("live-state").textContent = "";
   refreshButtons();
   const s = settings();
@@ -701,7 +789,7 @@ function escapeHtml(value: string): string {
 
 function viewResult(result: Result): void {
   showResult(result);
-  document.getElementById("results")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  document.getElementById("results")?.scrollIntoView({ behavior: scrollMode(), block: "start" });
 }
 
 function refreshButtons(): void {
@@ -710,18 +798,22 @@ function refreshButtons(): void {
   ($("live-go") as HTMLButtonElement).disabled = queueRunning && !recorder;
 }
 
+const runningAt = (item: QueueItem) => slide(Math.max(0.03, item.fraction ?? 0.05));
+const stateOf = (item: QueueItem) =>
+  item.state === "queued" ? "Waiting" : item.state === "running" ? `${item.label}${item.detail ? ` · ${item.detail}` : ""}` : item.state === "done" ? "Done" : item.error || "Failed";
+
 function itemHtml(item: QueueItem): string {
-  const stateText =
-    item.state === "queued" ? "Waiting" : item.state === "running" ? `${item.label}${item.detail ? ` · ${item.detail}` : ""}` : item.state === "done" ? "Done" : item.error || "Failed";
+  const stateText = stateOf(item);
   const actions: string[] = [];
   if (item.state === "done") actions.push(`<button class="btn small" data-act="view" data-id="${item.id}" type="button">View</button>`);
   if (item.state === "failed") actions.push(`<button class="btn ghost small" data-act="retry" data-id="${item.id}" type="button">Retry</button>`);
   if (item.state !== "running") actions.push(`<button class="btn ghost small" data-act="remove" data-id="${item.id}" type="button">Remove</button>`);
-  const bar = item.state === "running" ? `<div class="progress"><div style="width:${Math.round(Math.max(0.03, item.fraction ?? 0.05) * 100)}%"></div></div>` : "";
+  const bar = item.state === "running" ? `<div class="progress"><div class="live" style="transform:${runningAt(item)}"></div></div>` : "";
   return `<div class="q-head"><span class="q-name">${escapeHtml(item.name)}</span><div class="q-actions">${actions.join("")}</div></div>
     <div class="q-state ${item.state === "done" ? "done" : item.state === "failed" ? "failed" : ""}">${escapeHtml(stateText)}</div>${bar}`;
 }
 
+const drawn = new WeakMap<HTMLElement, string>();
 function renderQueue(): void {
   const list = $("queue-list") as HTMLElement;
   $("queue-card").classList.toggle("hidden", queue.length === 0);
@@ -736,7 +828,19 @@ function renderQueue(): void {
       list.appendChild(node);
     }
     node.className = `q-item${item.state === "running" ? " active" : ""}`;
-    node.innerHTML = itemHtml(item);
+    const bar = item.state === "running" ? node.querySelector<HTMLElement>(".live") : null;
+    if (bar) {
+      // Still running: move the bar that is there, so it slides instead of jumping.
+      node.querySelector(".q-name")!.textContent = item.name;
+      node.querySelector(".q-state")!.textContent = stateOf(item);
+      bar.style.transform = runningAt(item);
+      continue;
+    }
+    // Rows that did not change keep their buttons, so a press in progress is not lost.
+    const html = itemHtml(item);
+    if (drawn.get(node) === html) continue;
+    drawn.set(node, html);
+    node.innerHTML = html;
   }
   Array.from(list.children).forEach((child) => {
     if (!present.has(child.id)) child.remove();
@@ -869,7 +973,10 @@ export function initTranscriber(): void {
     e.preventDefault();
     zone.classList.add("drag");
   });
-  zone.addEventListener("dragleave", () => zone.classList.remove("drag"));
+  zone.addEventListener("dragleave", (e: DragEvent) => {
+    // Passing over the icon or text inside is not leaving.
+    if (!zone.contains(e.relatedTarget as Node | null)) zone.classList.remove("drag");
+  });
   zone.addEventListener("drop", (e: DragEvent) => {
     e.preventDefault();
     zone.classList.remove("drag");

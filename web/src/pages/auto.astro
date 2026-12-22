@@ -4,16 +4,22 @@ import Icon from "../components/Icon.astro";
 import { LANGUAGES } from "../lib/gemini";
 import { BATCH_MODES } from "../batch/runner";
 import { accessibleWorkspaces } from "../lib/workspaces";
+import { env } from "cloudflare:workers";
 
 const user = Astro.locals.user;
 if (!user) return Astro.redirect("/login?next=/auto");
 const teams = await accessibleWorkspaces(user);
 const wanted = Astro.url.searchParams.get("team") || "";
 const current = teams.find((t) => t.workspace.id === wanted) || teams[0] || null;
+// A team connected to SmartComm opens on its call insights; others find the tab after their PCs and Drive.
+const hasCalls = current ? Boolean(await env.DB.prepare("SELECT 1 AS x FROM smartcomm_accounts WHERE workspace_id = ?").bind(current.workspace.id).first()) : false;
+const callsTab = ["calls", "Call insights", "chart"];
 const tabs = current
   ? [
+      ...(hasCalls ? [callsTab] : []),
       ...(current.workspace.feature_bridge ? [["bridge", "Bridge PCs", "monitor"]] : []),
       ...(current.workspace.feature_drive ? [["drive", "Google Drive", "cloud"]] : []),
+      ...(hasCalls ? [] : [callsTab]),
       ["transcripts", "Transcripts", "text"],
     ]
   : [];
@@ -30,6 +36,7 @@ const boot = current && {
   },
   tab,
   modes: Object.entries(BATCH_MODES),
+  hasCalls,
   languages: Object.keys(LANGUAGES),
   connected: Boolean(Astro.url.searchParams.get("connected")),
   problem: Astro.url.searchParams.get("error") || "",
@@ -82,34 +89,81 @@ const roleLabel: Record<string, string> = { admin: "Admin", manager: "Manager", 
         <div class="section-head" style="margin:0">
           <div>
             <h2>Bridge PCs</h2>
-            <p>The Bridge app on each PC transcribes new recordings as soon as they arrive.</p>
+            <p>Every computer of this team, how much it sends, how well its representative speaks, and where it ranks.</p>
           </div>
           <span class="muted small-text" id="bridge-updated"></span>
         </div>
+
+        <div class="range-bar" id="bridge-range">
+          <div class="segmented" role="tablist" aria-label="Period">
+            <button type="button" data-days="1">Today</button>
+            <button type="button" data-days="7" aria-selected="true">7 days</button>
+            <button type="button" data-days="15">15 days</button>
+            <button type="button" data-days="30">30 days</button>
+            <button type="button" data-days="custom">Custom</button>
+          </div>
+          <div class="range-dates hidden" id="bridge-dates">
+            <label class="sr-only" for="bridge-from">From</label><input type="date" id="bridge-from" />
+            <span class="muted">to</span>
+            <label class="sr-only" for="bridge-to">To</label><input type="date" id="bridge-to" />
+            <button class="btn small" type="button" id="bridge-apply">Show</button>
+          </div>
+          <span class="muted small-text" id="bridge-range-label"></span>
+        </div>
+
         <div class="stats" id="bridge-stats"></div>
-        <div class="pc-grid" id="bridge-pcs"><p class="muted">Loading…</p></div>
         <div class="card flush hidden" id="pc-detail"></div>
+
+        <div class="grid-chart">
+          <section class="card flush">
+            <div class="card-head"><h3>Transcriptions per day</h3><span class="muted small-text" id="bridge-chart-note"></span></div>
+            <div class="card-body" id="bridge-chart"></div>
+          </section>
+          <section class="card flush">
+            <div class="card-head"><h3>Team speaking quality</h3><span class="muted small-text">average of scored calls</span></div>
+            <div class="card-body" id="bridge-quality"></div>
+          </section>
+        </div>
+
+        <section class="card flush">
+          <div class="card-head">
+            <div><h3>Leaderboard</h3><p class="muted small-text">Ranked 50% on quality (fluency and proficiency) and 50% on workload (files and minutes). Click a computer for its own dashboard.</p></div>
+          </div>
+          <div class="table-wrap" id="bridge-pcs"><p class="muted" style="padding:20px">Loading…</p></div>
+        </section>
 
         <div class="grid-2 manage-only">
           <section class="card stack">
-            <div class="card-title"><span class="icon-box"><Icon name="plus" /></span><div><h3>Add a PC</h3><p class="muted small-text">Get a one-time code, then type it in the Bridge app on that PC.</p></div></div>
-            <div class="input-group">
-              <label>PC name<input id="bridge-name" type="text" maxlength="60" placeholder="e.g. PC-03" /></label>
-              <button class="btn" id="bridge-add" type="button">Get pairing code</button>
+            <div class="card-title"><span class="icon-box"><Icon name="plus" /></span><div><h3>Add a computer</h3><p class="muted small-text">Make a join code and send it (or its link) to your staff. In the TEAMCRIBER Bridge desktop app they choose <b>Join a team</b>, paste the code or link and type a name for the computer.</p></div></div>
+            <div class="stack tight">
+              <span class="field-label">Team join code <span class="hint">works for many computers until you make a new one</span></span>
+              <div id="join-code-box" class="stack tight"><span class="muted">Loading…</span></div>
             </div>
-            <div id="pairing" class="notice hidden"></div>
+            <div class="stack tight">
+              <span class="field-label">One-time join code <span class="hint">works for one computer, for 24 hours</span></span>
+              <div class="row"><button class="btn ghost" id="invite-make" type="button">Make a one-time code</button></div>
+              <div id="invite-box" class="notice info hidden"></div>
+            </div>
+            <details class="stack tight">
+              <summary class="muted small-text">Other ways (pairing code)</summary>
+              <div class="input-group">
+                <label>One-time pairing code for a named computer<input id="bridge-name" type="text" maxlength="60" placeholder="Computer name, e.g. Rahim" /></label>
+                <button class="btn ghost" id="bridge-add" type="button">Get pairing code</button>
+              </div>
+              <div id="pairing" class="notice hidden"></div>
+            </details>
           </section>
           <section class="card stack">
-            <div class="card-title"><span class="icon-box"><Icon name="settings" /></span><div><h3>PC settings</h3><p class="muted small-text">Used by every PC of this team.</p></div></div>
+            <div class="card-title"><span class="icon-box"><Icon name="settings" /></span><div><h3>Computer settings</h3><p class="muted small-text">Used by every computer of this team.</p></div></div>
             <div class="grid-2">
               <label>Output style<select id="bridge-mode"></select></label>
               <label>Language<select id="bridge-language"></select></label>
             </div>
             <div class="input-group">
-              <label>Team PIN <span class="hint" id="pin-state"></span><input id="bridge-pin" type="text" maxlength="40" autocomplete="off" placeholder="At least 4 characters" /></label>
-              <button class="btn ghost" id="bridge-pin-save" type="button">Save PIN</button>
+              <label>Company code <span class="hint" id="pin-state"></span><input id="bridge-pin" type="text" maxlength="40" autocomplete="off" placeholder="At least 4 characters" /></label>
+              <button class="btn ghost" id="bridge-pin-save" type="button">Save code</button>
             </div>
-            <p class="field-hint">On a fresh PC the Bridge app asks for this PIN, lists this team's computers, and the PC takes the chosen one's place and sheet tab.</p>
+            <p class="field-hint">Used in the app under <b>More options, Replace a computer</b>: it lets a fresh PC take the place of one of this team's computers. Share it only with your staff.</p>
           </section>
         </div>
       </section>
@@ -150,6 +204,89 @@ const roleLabel: Record<string, string> = { admin: "Admin", manager: "Manager", 
         </div>
       </section>
 
+      <!-- Call insights (SmartComm) -->
+      <section data-panel="calls" class="stack hidden">
+        <div class="section-head" style="margin:0">
+          <div>
+            <h2>Call insights</h2>
+            <p>Every recorded call from SmartComm is transcribed at night and read for what customers want, why they book or not, who to call back and how each agent performs. Recordings are never stored.</p>
+          </div>
+          <div class="row manage-only hidden" id="calls-actions">
+            <button class="btn ghost small" id="calls-sync" type="button"><Icon name="refresh" />Sync now</button>
+          </div>
+        </div>
+
+        <div id="calls-setup"></div>
+
+        <div id="calls-body" class="stack hidden">
+          <div class="range-bar" id="calls-range">
+            <div class="segmented" role="tablist" aria-label="Period">
+              <button type="button" data-days="1">Today</button>
+              <button type="button" data-days="y">Yesterday</button>
+              <button type="button" data-days="7" aria-selected="true">7 days</button>
+              <button type="button" data-days="15">15 days</button>
+              <button type="button" data-days="30">30 days</button>
+              <button type="button" data-days="custom">Custom</button>
+            </div>
+            <div class="range-dates hidden" id="calls-dates">
+              <label class="sr-only" for="calls-from">From</label><input type="date" id="calls-from" />
+              <span class="muted">to</span>
+              <label class="sr-only" for="calls-to">To</label><input type="date" id="calls-to" />
+              <button class="btn small" type="button" id="calls-apply">Show</button>
+            </div>
+            <select id="calls-agent" aria-label="Agent" style="width:auto;min-width:170px"><option value="">All agents</option></select>
+            <select id="calls-type" aria-label="Call type" style="width:auto"><option value="">Incoming and outgoing</option><option value="incoming">Incoming</option><option value="outgoing">Outgoing</option></select>
+            <span class="muted small-text" id="calls-range-label"></span>
+          </div>
+
+          <div class="stats" id="calls-stats"></div>
+
+          <nav class="segmented" id="calls-views" role="tablist" aria-label="Insights">
+            <button type="button" data-view="overview" aria-selected="true">Overview</button>
+            <button type="button" data-view="customers">Customers</button>
+            <button type="button" data-view="sales">Sales</button>
+            <button type="button" data-view="callbacks">Call backs <span class="badge warn hidden" id="calls-cb-count"></span></button>
+            <button type="button" data-view="agents">Agents</button>
+            <button type="button" data-view="list">All calls</button>
+          </nav>
+
+          <div data-cview="overview" class="stack"></div>
+          <div data-cview="customers" class="stack hidden"></div>
+          <div data-cview="sales" class="stack hidden"></div>
+          <div data-cview="callbacks" class="stack hidden">
+            <section class="card flush">
+              <div class="card-head">
+                <div><h3>Customers to call back</h3><p>Interested customers who did not book, asked to be called, or left with a question. Most urgent first. Tick a call when it is done.</p></div>
+                <div class="segmented" id="cb-tabs" role="tablist"><button type="button" data-done="0" aria-selected="true">Open</button><button type="button" data-done="1">Done</button></div>
+              </div>
+              <div class="table-wrap" id="cb-list"><p class="muted" style="padding:20px">Loading…</p></div>
+            </section>
+          </div>
+          <div data-cview="agents" class="stack hidden"></div>
+          <div data-cview="list" class="stack hidden">
+            <div class="row" style="flex-wrap:wrap;gap:10px">
+              <form class="search" id="cl-search" style="width:min(340px,100%)">
+                <Icon name="search" />
+                <input type="search" enterkeyhint="search" name="q" placeholder="Number, name, service or words" aria-label="Search calls" />
+              </form>
+              <select id="cl-outcome" aria-label="Outcome" style="width:auto">
+                <option value="">Every outcome</option>
+                <option value="booked">Booked</option>
+                <option value="interested">Interested</option>
+                <option value="follow_up">Follow up</option>
+                <option value="not_interested">Not interested</option>
+                <option value="info_only">Information only</option>
+                <option value="complaint">Complaint</option>
+                <option value="waiting">Waiting to transcribe</option>
+                <option value="failed">Failed</option>
+              </select>
+            </div>
+            <section class="card flush"><div class="list" id="cl-list"><p class="muted" style="padding:20px">Loading…</p></div></section>
+            <button class="btn ghost hidden" id="cl-more" type="button" style="justify-self:center">Load more</button>
+          </div>
+        </div>
+      </section>
+
       <!-- Transcripts -->
       <section data-panel="transcripts" class="stack hidden">
         <div class="section-head" style="margin:0">
@@ -159,7 +296,7 @@ const roleLabel: Record<string, string> = { admin: "Admin", manager: "Manager", 
           </div>
           <form class="search" id="tx-search" style="width:min(320px,100%)">
             <Icon name="search" />
-            <input type="search" name="q" placeholder="Search file names and text" aria-label="Search team transcripts" />
+            <input type="search" enterkeyhint="search" name="q" placeholder="Search file names and text" aria-label="Search team transcripts" />
           </form>
         </div>
         <section class="card flush"><div class="list" id="tx-list"><p class="muted" style="padding:20px">Loading…</p></div></section>

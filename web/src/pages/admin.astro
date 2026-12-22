@@ -18,6 +18,29 @@ if (!Astro.locals.isAdmin) return Astro.redirect("/");
 
   <div class="stats" id="admin-stats" style="margin-bottom:20px"></div>
 
+  <section class="card flush" style="margin-bottom:20px">
+    <div class="card-head">
+      <div><h3>Usage by business</h3><p class="muted small-text">Transcriptions of every team and customer, with their Bridge computers and speaking scores.</p></div>
+      <div class="range-bar" id="usage-range">
+        <div class="segmented" role="tablist" aria-label="Period">
+          <button type="button" data-days="1">Today</button>
+          <button type="button" data-days="7">7 days</button>
+          <button type="button" data-days="15">15 days</button>
+          <button type="button" data-days="30" aria-selected="true">30 days</button>
+          <button type="button" data-days="custom">Custom</button>
+        </div>
+        <div class="range-dates hidden" id="usage-dates">
+          <input type="date" id="usage-from" aria-label="From" /><span class="muted">to</span><input type="date" id="usage-to" aria-label="To" />
+          <button class="btn small" type="button" id="usage-apply">Show</button>
+        </div>
+      </div>
+    </div>
+    <div class="card-body stack">
+      <div class="stats" id="usage-stats"></div>
+      <div class="table-wrap" id="usage-table"><p class="muted">Loading…</p></div>
+    </div>
+  </section>
+
   <div class="admin-layout">
     <section class="card flush">
       <div class="card-head"><h3>Teams</h3><span class="muted small-text" id="team-count"></span></div>

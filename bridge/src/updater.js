@@ -13,7 +13,9 @@ import { dataDir } from "./paths.js";
 import { log } from "./log.js";
 
 export const UPDATE_BASE = process.env.BRIDGE_UPDATE_BASE || "https://github.com/umar-vai/team-fahad-transcriber/releases/download/bridge-latest";
-const CHECK_EVERY_MS = 6 * 3600_000;
+const CHECK_EVERY_MS = 3 * 3600_000;
+/** While an update waits for the PC to be free (no file, no recording), look again this often. */
+const RETRY_INSTALL_MS = 10 * 60_000;
 const INSTALLER = "TeamFahadBridge-Setup.exe";
 
 /** True when version a is newer than b ("1.10.0" > "1.9.0"). */
@@ -27,7 +29,9 @@ export function isNewer(a, b) {
 }
 
 export class Updater {
-  constructor(version, { base = UPDATE_BASE, dir = path.join(dataDir(), "update"), launch = defaultLaunch } = {}) {
+  constructor(version, { base = UPDATE_BASE, dir = path.join(dataDir(), "update"), launch = defaultLaunch, autoInstall = () => false } = {}) {
+    /** Returns true when a found update may be installed right away (switched on and the PC is not busy). */
+    this.autoInstall = autoInstall;
     this.version = version;
     this.base = base.replace(/\/$/, "");
     this.dir = dir;
@@ -45,6 +49,21 @@ export class Updater {
     setTimeout(() => this.check().catch(() => {}), 20_000).unref?.();
     this.timer = setInterval(() => this.check().catch(() => {}), CHECK_EVERY_MS);
     this.timer.unref?.();
+    this.retry = setInterval(() => this.maybeInstall(), RETRY_INSTALL_MS);
+    this.retry.unref?.();
+  }
+
+  /** Updates install by themselves (from 1.4.0 on), as soon as the PC is not busy. */
+  maybeInstall() {
+    if (this.state.state !== "available") return false;
+    let allowed = false;
+    try {
+      allowed = Boolean(this.autoInstall());
+    } catch {}
+    if (!allowed) return false;
+    log(`Installing the new version ${this.info.version} automatically.`);
+    this.install().catch((error) => log(`Automatic update failed: ${error.message}`));
+    return true;
   }
 
   /** Looks for a newer version. Never throws: a failure only means "could not check now". */
@@ -58,6 +77,7 @@ export class Updater {
       if (!/^\d+(\.\d+){1,3}$/.test(String(info.version)) || !/^[a-f0-9]{64}$/.test(String(info.sha256)) || !(Number(info.size) > 1_000_000)) throw new Error("The update information is not valid.");
       this.info = { version: String(info.version), sha256: String(info.sha256), size: Number(info.size) };
       this.set({ state: isNewer(info.version, this.version) ? "available" : "current", latest: this.info.version, checkedAt: Date.now() });
+      this.maybeInstall();
     } catch (error) {
       this.set({ state: "error", error: `Could not check for updates (${error.cause?.code || error.message}).`, checkedAt: Date.now() });
     }

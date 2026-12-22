@@ -1,4 +1,5 @@
 import {
+  answerIn, count,
   clock, download, makeDocx, makeZip, safeName, speakerTranscript, toSrt, toVtt,
   type Result,
 } from "./format";
@@ -63,6 +64,15 @@ function renderSegments(): void {
     : `<p class="muted">No subtitle lines.</p>`;
 }
 
+async function copyFrom(button: HTMLElement, text: string): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(text);
+    answerIn(button, "Copied");
+  } catch {
+    answerIn(button, "Copy failed");
+  }
+}
+
 function renderAiOutput(): void {
   if (!current) return;
   const box = $("ai-output");
@@ -75,7 +85,7 @@ function renderAiOutput(): void {
       <div class="row"><button class="btn ghost small" data-copy type="button">Copy</button><button class="btn ghost small" data-save type="button">TXT</button></div></div>
       <div class="transcript"></div>`;
     card.querySelector(".transcript")!.textContent = text;
-    card.querySelector("[data-copy]")!.addEventListener("click", () => navigator.clipboard.writeText(text));
+    card.querySelector("[data-copy]")!.addEventListener("click", (e) => copyFrom(e.currentTarget as HTMLElement, text));
     card.querySelector("[data-save]")!.addEventListener("click", () =>
       download(`${safeName(current!.title)}_${key.replace(":", "_")}.txt`, text, "text/plain;charset=utf-8"),
     );
@@ -89,7 +99,7 @@ export function showResult(result: Result): void {
   $("result-title").textContent = result.title;
   const chips = [MODE_LABELS[result.mode] || result.mode, result.language];
   if (result.duration) chips.push(clock(result.duration));
-  chips.push(`${(result.transcript.match(/\S+/g) || []).length} words`);
+  chips.push(count((result.transcript.match(/\S+/g) || []).length, "word"));
   $("result-chips").innerHTML = chips.map((c) => `<span class="chip">${escapeHtml(c)}</span>`).join("");
   const note = $("result-note");
   const message =
@@ -132,9 +142,10 @@ async function runAi(task: string, button: HTMLButtonElement): Promise<void> {
   if (!current) return;
   const target = ($("translate-target") as HTMLSelectElement).value;
   const key = task === "translate" ? `translate:${target}` : task;
-  const original = button.textContent;
+  const original = button.innerHTML;
+  button.style.minWidth = `${button.offsetWidth}px`;
   button.disabled = true;
-  button.textContent = "Working…";
+  button.innerHTML = `<span class="spinner"></span>Working…`;
   try {
     const response = await fetch("/api/ai", {
       method: "POST",
@@ -157,10 +168,11 @@ async function runAi(task: string, button: HTMLButtonElement): Promise<void> {
       }).catch(() => {});
     }
   } catch (error) {
-    alert(error instanceof Error ? error.message : String(error));
+    (window as any).toast?.(error instanceof Error ? error.message : String(error), "error");
   } finally {
     button.disabled = false;
-    button.textContent = original;
+    button.innerHTML = original;
+    button.style.minWidth = "";
   }
 }
 
@@ -203,18 +215,8 @@ export function initResults(): void {
     ),
   ];
   for (const [button, kind] of copyButtons) {
-    // innerHTML keeps the icon when the label comes back.
-    const label = button.innerHTML;
-    button.addEventListener("click", async () => {
-      if (!current) return;
-      const text = kind === "timed" ? timedText(current) : current.transcript;
-      try {
-        await navigator.clipboard.writeText(text);
-        button.textContent = "Copied";
-      } catch {
-        button.textContent = "Copy failed";
-      }
-      setTimeout(() => (button.innerHTML = label), 1500);
+    button.addEventListener("click", () => {
+      if (current) void copyFrom(button, kind === "timed" ? timedText(current) : current.transcript);
     });
   }
 }
