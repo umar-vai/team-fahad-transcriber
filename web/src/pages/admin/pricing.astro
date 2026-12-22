@@ -31,7 +31,7 @@ if (!Astro.locals.isAdmin) return Astro.redirect("/");
       <div><h3>People and their plans</h3><p>Everyone who signed in, plus people you gave a plan before they signed in.</p></div>
       <form class="search" style="width:min(280px,100%)" onsubmit="return false">
         <Icon name="search" />
-        <input type="search" id="people-search" placeholder="Search name or email" aria-label="Search people" />
+        <input type="search" enterkeyhint="search" id="people-search" placeholder="Search name or email" aria-label="Search people" />
       </form>
     </div>
     <div class="card-body stack" style="border-bottom:1px solid var(--line)">

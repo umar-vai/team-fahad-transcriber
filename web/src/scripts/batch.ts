@@ -1,5 +1,5 @@
 /** Live progress page for one Google Drive folder batch. */
-import { clock, download, makeDocx, makeZip, safeName, speakerTranscript, toSrt, toVtt } from "./format";
+import { clock, count, download, makeDocx, makeZip, safeName, speakerTranscript, toSrt, toVtt } from "./format";
 
 interface Item {
   index: number;
@@ -62,7 +62,7 @@ function itemState(item: Item): { text: string; cls: string; fraction: number | 
     case "saving":
       return { text: "Saving to History, Notion and Sheets", cls: "", fraction: 0.97 };
     case "done": {
-      const facts = [item.duration ? clock(item.duration) : "", item.words ? `${item.words.toLocaleString()} words` : ""].filter(Boolean).join(" · ");
+      const facts = [item.duration ? clock(item.duration) : "", item.words ? count(item.words, "word") : ""].filter(Boolean).join(" · ");
       return { text: `Done${facts ? ` · ${facts}` : ""}${item.exportError ? ` · Export problem: ${item.exportError}` : ""}`, cls: item.exportError ? "waiting" : "done", fraction: null };
     }
     case "failed":
@@ -115,7 +115,7 @@ function render(batch: Batch): void {
   $("s-total").textContent = String(items.length);
   const active = items.find((i) => !["queued", "done", "failed"].includes(i.status));
   const partial = active ? itemState(active).fraction || 0 : 0;
-  ($("b-bar") as HTMLDivElement).style.width = `${Math.round(((done + failed + (running ? partial : 0)) / Math.max(items.length, 1)) * 100)}%`;
+  $("b-bar").style.transform = `translateX(${Math.round(((done + failed + (running ? partial : 0)) / Math.max(items.length, 1)) * 100) - 100}%)`;
 
   const links = [linkHtml("Google Drive folder", batch.folderUrl)];
   if (batch.notion.url) links.push(linkHtml("Notion page", batch.notion.url));

@@ -2,6 +2,7 @@
 import { icon } from "../lib/icons";
 import { barChart, dayLabel, initTooltips, meter, scoreCell } from "./charts";
 import { initCalls, loadCalls } from "./calls";
+import { count, scrollMode } from "./format";
 
 interface Boot {
   team: { id: string; name: string; kind: string; canManage: boolean; role: string; isDefault: boolean };
@@ -22,7 +23,7 @@ const when = (ms: number | null) => (ms ? dateTime.format(new Date(ms)) : "");
 const ago = (ms: number | null) => {
   if (!ms) return "never";
   const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
-  return s < 90 ? "just now" : s < 3600 ? `${Math.round(s / 60)} min ago` : s < 86400 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} d ago`;
+  return s < 90 ? "just now" : s < 3600 ? `${Math.round(s / 60)} min ago` : s < 86400 ? `${Math.round(s / 3600)} h ago` : s < 7 * 86400 ? `${Math.round(s / 86400)} d ago` : `on ${new Date(ms).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" })}`;
 };
 const stat = (label: string, value: unknown, tone = "") => `<div class="stat ${tone}"><span>${esc(label)}</span><strong>${num(value)}</strong></div>`;
 const empty = (iconName: string, title: string, text: string, extra = "") =>
@@ -117,7 +118,7 @@ function statTiles(t: any, extra = "") {
   return [
     extra,
     `<div class="stat"><span>Files sent</span><strong>${num(t.sent)}</strong><small class="muted">${num(t.audio)} audio · ${num(t.video)} video</small></div>`,
-    `<div class="stat good"><span>Transcribed</span><strong>${num(t.done)}</strong><small class="muted">${num(t.words)} words</small></div>`,
+    `<div class="stat good"><span>Transcribed</span><strong>${num(t.done)}</strong><small class="muted">${count(t.words, "word")}</small></div>`,
     `<div class="stat"><span>Audio length</span><strong>${minutes(t.minutes)}</strong><small class="muted">${t.recorded ? `${num(t.recorded)} from the mic recorder` : "total of transcribed files"}</small></div>`,
     `<div class="stat"><span>Speaking score</span><strong>${t.overall ?? "-"}${t.overall !== null ? `<span class="unit"> / 100</span>` : ""}</strong><small class="muted">${t.scored ? `${num(t.scored)} calls scored` : "no calls scored yet"}</small></div>`,
     `<div class="stat ${t.failed ? "bad" : ""}"><span>Failed</span><strong>${num(t.failed)}</strong><small class="muted">no audio or broken file</small></div>`,
@@ -215,7 +216,7 @@ function renderPcDetail(data: any) {
         <div class="card flush"><div class="card-head"><h3>Per day</h3><span class="muted small-text">${num(t.done)} transcribed</span></div><div class="card-body">${barChart(
           data.daily.map((x: any) => ({ day: x.day, value: x.done, tip: `${dayLabel(x.day)}: ${x.done} transcribed, ${minutes(x.minutes)}${x.failed ? `, ${x.failed} failed` : ""}${x.overall !== null ? `, score ${x.overall}` : ""}` })),
         )}</div></div>
-        <div class="card flush"><div class="card-head"><h3>Speaking quality</h3><span class="muted small-text">${t.scored ? `${num(t.scored)} calls` : ""}</span></div><div class="card-body stack">
+        <div class="card flush"><div class="card-head"><h3>Speaking quality</h3><span class="muted small-text">${t.scored ? count(t.scored, "call") : ""}</span></div><div class="card-body stack">
           ${meter("Fluency", t.fluency)}${meter("Proficiency", t.proficiency)}${meter("Professionalism", t.professionalism)}
           ${notes.length ? `<div class="advice"><b>Latest advice</b>${notes.map((note) => `<p>${esc(note)}</p>`).join("")}</div>` : ""}
         </div></div>
@@ -288,7 +289,7 @@ function initBridge() {
   const open = async (id: string) => {
     openPc = id === openPc ? "" : id;
     await loadBridge();
-    if (openPc) $("pc-detail").scrollIntoView({ behavior: "smooth", block: "start" });
+    if (openPc) $("pc-detail").scrollIntoView({ behavior: scrollMode(), block: "start" });
   };
   $("bridge-pcs").addEventListener("click", (e) => {
     const row = (e.target as HTMLElement).closest<HTMLElement>("[data-open]");
@@ -654,7 +655,7 @@ function initDrive() {
     const result = await call("/api/auto?retry=1", "POST");
     await loadDrive();
     return result.jobs
-      ? `${result.started} job(s) restarted now. The other ${Math.max(0, result.jobs - result.started)} follow automatically as slots free up. Broken files are skipped.`
+      ? `${count(result.started, "job")} restarted now. The other ${Math.max(0, result.jobs - result.started)} follow automatically as slots free up. Broken files are skipped.`
       : "No job has failed files or rows missing from the sheet.";
   });
   action("drive-dash", "Updating…", async () => {

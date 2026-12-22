@@ -58,7 +58,7 @@ const firstName = (Astro.locals.user?.name || "").split(" ")[0];
 
         <div data-source-panel="upload" class="stack">
           <label class="dropzone" id="dropzone">
-            <input type="file" id="file" multiple accept="audio/*,video/*,.mkv,.mov,.m4a,.aac,.flac,.ogg,.opus,.wma,.webm" hidden />
+            <input type="file" id="file" multiple accept="audio/*,video/*,.mkv,.mov,.m4a,.aac,.flac,.ogg,.opus,.wma,.webm" class="sr-only" />
             <span class="dz-icon"><Icon name="upload" size="lg" /></span>
             <strong id="file-label">Drop audio or video files here, or click to choose</strong>
             <span class="muted small-text">MP3, WAV, M4A, MP4, MOV, MKV and more. You can pick many: they run one after another, long files are split and run in parallel.</span>
@@ -96,7 +96,7 @@ const firstName = (Astro.locals.user?.name || "").split(" ")[0];
             <button class="btn" id="live-go" type="button"><Icon name="mic" />Start recording</button>
             <span id="live-state" class="muted"></span>
           </div>
-          <div class="progress"><div id="live-level"></div></div>
+          <div class="progress"><div id="live-level" class="live"></div></div>
           <div class="transcript hidden" id="live-text"></div>
         </div>
       </div>

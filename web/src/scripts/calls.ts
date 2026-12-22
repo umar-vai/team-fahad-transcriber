@@ -4,6 +4,7 @@
  */
 import { icon } from "../lib/icons";
 import { barChart, dayLabel, initTooltips, meter, scoreCell } from "./charts";
+import { count } from "./format";
 
 type Call = (path: string, method?: string, body?: unknown) => Promise<any>;
 interface Team { id: string; name: string; canManage: boolean }
@@ -18,7 +19,7 @@ const when = (ms: number | null) => (ms ? dateTime.format(new Date(ms)) : "");
 const ago = (ms: number | null) => {
   if (!ms) return "never";
   const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
-  return s < 90 ? "just now" : s < 3600 ? `${Math.round(s / 60)} min ago` : s < 86400 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} d ago`;
+  return s < 90 ? "just now" : s < 3600 ? `${Math.round(s / 60)} min ago` : s < 86400 ? `${Math.round(s / 3600)} h ago` : s < 7 * 86400 ? `${Math.round(s / 86400)} d ago` : `on ${new Date(ms).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" })}`;
 };
 const minutes = (m: number) => (m >= 120 ? `${(m / 60).toFixed(m >= 600 ? 0 : 1)} h` : `${num(m)} min`);
 const secs = (s: number) => `${Math.floor((s || 0) / 60)}:${String(Math.round(s || 0) % 60).padStart(2, "0")}`;
@@ -121,12 +122,12 @@ function renderSetup(account: any) {
     !account.enabled ? `<div class="notice warn">${icon("alert")}<span>The nightly sync is paused.</span></div>` : "",
   ].join("");
   const failures = account.failures.length
-    ? `<details><summary class="muted small-text">${num(c.failed)} call(s) could not be transcribed</summary><ul class="plain-list small-text">${account.failures
+    ? `<details><summary class="muted small-text">${count(c.failed, "call")} could not be transcribed</summary><ul class="plain-list small-text">${account.failures
         .map((f: any) => `<li><span class="num">#${esc(f.id)}</span> ${calledAt(f.called_at)} · ${esc(f.customer_mobile || "")}: <span class="muted">${esc(f.error || "")}</span></li>`).join("")}</ul></details>`
     : "";
   box.innerHTML = `<section class="card stack">
       <div class="sync-line">
-        <span class="pill ${account.lastError ? "bad" : backlog ? "work" : "good"}">${account.lastError ? "Problem" : backlog ? `Working: ${num(backlog)} call(s) left` : "Up to date"}</span>
+        <span class="pill ${account.lastError ? "bad" : backlog ? "work" : "good"}">${account.lastError ? "Problem" : backlog ? `Working: ${count(backlog, "call")} left` : "Up to date"}</span>
         <span class="muted small-text">SmartComm key ${esc(account.keyHint)} · last fetched ${esc(ago(account.lastListAt))} · next: ${esc(account.nextList)}${account.days.pending ? ` · ${num(account.days.pending)} day(s) still to fetch` : ""}</span>
         ${account.sheetUrl ? `<a class="btn ghost small" href="${esc(account.sheetUrl)}" target="_blank" rel="noopener">${icon("sheet")}Sheet</a>` : ""}
       </div>
@@ -167,7 +168,7 @@ function renderSetup(account: any) {
     await call("/api/calls", "POST", { action: "settings", minSeconds: Number($<HTMLInputElement>("sc-min").value), enabled: $<HTMLInputElement>("sc-enabled").checked });
     return "Settings saved.";
   });
-  act("sc-retry", async () => `${num((await call("/api/calls", "POST", { action: "retry" })).retried)} call(s) will be tried again.`);
+  act("sc-retry", async () => `${count((await call("/api/calls", "POST", { action: "retry" })).retried, "call")} will be tried again.`);
   act("sc-rekey", async () => {
     const key = prompt("Paste the new SmartComm API key");
     if (!key) return;
@@ -235,7 +236,7 @@ function renderOverview(d: any) {
           <td class="wrap-cell small-text">${esc(r.next_step || "")}</td><td class="r">${transcriptLink(r.history_id)}</td></tr>`).join("")}</tbody></table></div>`
     : `<p class="muted small-text" style="padding:0 20px 20px">No unbooked customer with a high chance in this period.</p>`;
   document.querySelector<HTMLElement>('[data-cview="overview"]')!.innerHTML = `
-    ${t.waiting ? `<div class="notice info">${icon("clock")}<span>${num(t.waiting)} call(s) of this period are still being transcribed. The numbers grow as they finish.</span></div>` : ""}
+    ${t.waiting ? `<div class="notice info">${icon("clock")}<span>${count(t.waiting, "call")} of this period are still being transcribed. The numbers grow as they finish.</span></div>` : ""}
     <div class="grid-chart">
       ${card("Calls per day", "transcribed calls; hover a day for bookings", barChart(bars, "No calls in this period."))}
       ${card("How calls ended", `${num(t.analyzed)} calls analyzed`, hbars(outcomes, "No calls analyzed yet."))}
@@ -405,7 +406,7 @@ async function openCustomer(mobile: string) {
     const d = await call(`/api/calls/list?view=customer&mobile=${encodeURIComponent(mobile)}`);
     $("cu-title").innerHTML = `${phone(d.mobile)}${d.name ? ` <span class="muted">· ${esc(d.name)}</span>` : ""}`;
     $("cu-sub").textContent = d.calls
-      ? `${num(d.calls)} call(s), ${secs(d.seconds)} talk time, first call ${d.first ? String(d.first).slice(0, 10) : "-"}. Talked with: ${d.agents.join(", ")}.${d.booked ? " Has booked." : ""}`
+      ? `${count(d.calls, "call")}, ${secs(d.seconds)} talk time, first call ${d.first ? String(d.first).slice(0, 10) : "-"}. Talked with: ${d.agents.join(", ")}.${d.booked ? " Has booked." : ""}`
       : "No transcribed calls with this number yet.";
     // Newest first; each call opens to its insights, transcript and agent.
     $("cu-list").innerHTML = d.items.map((r: any) => callItem(r).replace(historyButton(r.customer_mobile), "")).join("");
@@ -654,7 +655,7 @@ export function initCalls(t: Team, api: Call): void {
     b.textContent = "Syncing…";
     try {
       const r = await call("/api/calls", "POST", { action: "sync" });
-      toast(`Today so far: ${num(r.today)} recorded call(s), ${num(r.added)} new. ${num(r.result.done)} transcribed now; the rest follow every 5 minutes.`);
+      toast(`Today so far: ${count(r.today, "recorded call")}, ${num(r.added)} new. ${num(r.result.done)} transcribed now; the rest follow every 5 minutes.`);
       await loadCalls();
     } catch (error) {
       toast((error as Error).message, "error");

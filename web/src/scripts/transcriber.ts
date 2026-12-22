@@ -1,6 +1,6 @@
 /** Main page controller: files, links and live voice. */
 import { decodeMp4ToMono, decodeToMono, encodeWav, isMp4, hasSound, LiveRecorder, PIECE_SECONDS, splitIntoPieces, type Piece } from "./audio";
-import { makeDocx, makeZip, download, mergePieces, safeName, speakerTranscript, toSrt, toVtt, type PieceResult, type Result, type Segment } from "./format";
+import { makeDocx, makeZip, download, mergePieces, safeName, scrollMode, speakerTranscript, toSrt, toVtt, type PieceResult, type Result, type Segment } from "./format";
 import { initResults, refreshResult, showResult } from "./results";
 import { inferBanglaLanguage } from "../lib/transcription-quality";
 import { formatShayari, mergeShayari } from "../lib/shayari";
@@ -644,6 +644,11 @@ let recorder: LiveRecorder | null = null;
 let liveResults: PieceResult[] = [];
 let livePending: Promise<void>[] = [];
 let liveTimer = 0;
+/** The start label with its icon, to put back after recording. */
+let liveLabel = "";
+
+/** Place a .live progress bar at a fraction (0 to 1). */
+const slide = (fraction: number) => `translateX(${Math.round(Math.min(1, Math.max(0, fraction)) * 100) - 100}%)`;
 
 function renderLive(): void {
   const box = $("live-text");
@@ -686,13 +691,14 @@ async function toggleLive(): Promise<void> {
       return;
     }
     refreshButtons();
+    liveLabel = button.innerHTML;
     button.textContent = "Stop recording";
     renderLive();
     liveTimer = window.setInterval(() => {
       if (!recorder) return;
       const seconds = Math.floor(recorder.elapsed);
       $("live-state").innerHTML = `<span class="live-dot"></span> Recording ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
-      ($("live-level") as HTMLDivElement).style.width = `${Math.min(100, recorder.level * 140)}%`;
+      $("live-level").style.transform = slide(recorder.level * 1.4);
     }, 150);
     return;
   }
@@ -702,10 +708,10 @@ async function toggleLive(): Promise<void> {
   button.disabled = true;
   await active.stop();
   $("live-state").textContent = "Finishing…";
-  ($("live-level") as HTMLDivElement).style.width = "0";
+  $("live-level").style.transform = slide(0);
   await Promise.allSettled(livePending);
   button.disabled = false;
-  button.textContent = "Start recording";
+  button.innerHTML = liveLabel;
   $("live-state").textContent = "";
   refreshButtons();
   const s = settings();
@@ -745,7 +751,7 @@ function escapeHtml(value: string): string {
 
 function viewResult(result: Result): void {
   showResult(result);
-  document.getElementById("results")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  document.getElementById("results")?.scrollIntoView({ behavior: scrollMode(), block: "start" });
 }
 
 function refreshButtons(): void {
@@ -754,18 +760,22 @@ function refreshButtons(): void {
   ($("live-go") as HTMLButtonElement).disabled = queueRunning && !recorder;
 }
 
+const runningAt = (item: QueueItem) => slide(Math.max(0.03, item.fraction ?? 0.05));
+const stateOf = (item: QueueItem) =>
+  item.state === "queued" ? "Waiting" : item.state === "running" ? `${item.label}${item.detail ? ` · ${item.detail}` : ""}` : item.state === "done" ? "Done" : item.error || "Failed";
+
 function itemHtml(item: QueueItem): string {
-  const stateText =
-    item.state === "queued" ? "Waiting" : item.state === "running" ? `${item.label}${item.detail ? ` · ${item.detail}` : ""}` : item.state === "done" ? "Done" : item.error || "Failed";
+  const stateText = stateOf(item);
   const actions: string[] = [];
   if (item.state === "done") actions.push(`<button class="btn small" data-act="view" data-id="${item.id}" type="button">View</button>`);
   if (item.state === "failed") actions.push(`<button class="btn ghost small" data-act="retry" data-id="${item.id}" type="button">Retry</button>`);
   if (item.state !== "running") actions.push(`<button class="btn ghost small" data-act="remove" data-id="${item.id}" type="button">Remove</button>`);
-  const bar = item.state === "running" ? `<div class="progress"><div style="width:${Math.round(Math.max(0.03, item.fraction ?? 0.05) * 100)}%"></div></div>` : "";
+  const bar = item.state === "running" ? `<div class="progress"><div class="live" style="transform:${runningAt(item)}"></div></div>` : "";
   return `<div class="q-head"><span class="q-name">${escapeHtml(item.name)}</span><div class="q-actions">${actions.join("")}</div></div>
     <div class="q-state ${item.state === "done" ? "done" : item.state === "failed" ? "failed" : ""}">${escapeHtml(stateText)}</div>${bar}`;
 }
 
+const drawn = new WeakMap<HTMLElement, string>();
 function renderQueue(): void {
   const list = $("queue-list") as HTMLElement;
   $("queue-card").classList.toggle("hidden", queue.length === 0);
@@ -780,7 +790,19 @@ function renderQueue(): void {
       list.appendChild(node);
     }
     node.className = `q-item${item.state === "running" ? " active" : ""}`;
-    node.innerHTML = itemHtml(item);
+    const bar = item.state === "running" ? node.querySelector<HTMLElement>(".live") : null;
+    if (bar) {
+      // Still running: move the bar that is there, so it slides instead of jumping.
+      node.querySelector(".q-name")!.textContent = item.name;
+      node.querySelector(".q-state")!.textContent = stateOf(item);
+      bar.style.transform = runningAt(item);
+      continue;
+    }
+    // Rows that did not change keep their buttons, so a press in progress is not lost.
+    const html = itemHtml(item);
+    if (drawn.get(node) === html) continue;
+    drawn.set(node, html);
+    node.innerHTML = html;
   }
   Array.from(list.children).forEach((child) => {
     if (!present.has(child.id)) child.remove();
@@ -913,7 +935,10 @@ export function initTranscriber(): void {
     e.preventDefault();
     zone.classList.add("drag");
   });
-  zone.addEventListener("dragleave", () => zone.classList.remove("drag"));
+  zone.addEventListener("dragleave", (e: DragEvent) => {
+    // Passing over the icon or text inside is not leaving.
+    if (!zone.contains(e.relatedTarget as Node | null)) zone.classList.remove("drag");
+  });
   zone.addEventListener("drop", (e: DragEvent) => {
     e.preventDefault();
     zone.classList.remove("drag");
