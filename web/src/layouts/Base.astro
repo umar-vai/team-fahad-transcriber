@@ -28,16 +28,19 @@ const nav = [
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="description" content="TEAMCRIBER by Magnus Inc. turns voice and video into accurate text in Bangla, English and many more languages, with speaker subtitles, summaries and translations." />
-    <meta name="theme-color" content="#0b7a68" />
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content={bare || !user ? "#f6f7f8" : "#ffffff"} data-light={bare || !user ? "#f6f7f8" : "#ffffff"} data-dark={bare || !user ? "#0c1114" : "#131a1e"} />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content={bare || !user ? "#0c1114" : "#131a1e"} data-light={bare || !user ? "#f6f7f8" : "#ffffff"} data-dark={bare || !user ? "#0c1114" : "#131a1e"} />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;500;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
     <title>{title}</title>
     <script is:inline>
-      try { const t = localStorage.getItem("tf-theme"); if (t === "light" || t === "dark") document.documentElement.dataset.theme = t; } catch {}
+      // The browser bar follows the theme chosen in the app, not only the one of the device.
+      window.paintThemeColor = (t) => document.querySelectorAll('meta[name="theme-color"]').forEach((m) => { m.content = m.dataset[t]; });
+      try { const t = localStorage.getItem("tf-theme"); if (t === "light" || t === "dark") { document.documentElement.dataset.theme = t; window.paintThemeColor(t); } } catch {}
     </script>
   </head>
   <body>
@@ -47,10 +50,10 @@ const nav = [
       <div class="app" id="app">
         <header class="topbar">
           <a href="/" class="brand" aria-label="TEAMCRIBER home"><Logo size={34} tagline /></a>
-          <button class="btn quiet icon-only" type="button" id="nav-open" aria-label="Open menu"><Icon name="menu" /></button>
+          <button class="btn quiet icon-only" type="button" id="nav-open" aria-label="Open menu" aria-expanded="false" aria-controls="sidebar"><Icon name="menu" /></button>
         </header>
         <div class="scrim" id="nav-scrim"></div>
-        <aside class="sidebar" aria-label="Main">
+        <aside class="sidebar" id="sidebar" tabindex="-1" aria-label="Main">
           <a href="/" class="brand" aria-label="TEAMCRIBER home"><Logo size={34} tagline /></a>
           <nav class="nav-group">
             {nav.map((item) => (
@@ -97,8 +100,16 @@ const nav = [
         var open = document.getElementById("nav-open");
         var scrim = document.getElementById("nav-scrim");
         if (app && open && scrim) {
-          open.addEventListener("click", function () { app.classList.add("nav-open"); });
-          scrim.addEventListener("click", function () { app.classList.remove("nav-open"); });
+          var side = document.getElementById("sidebar");
+          var setNav = function (on) {
+            if (app.classList.contains("nav-open") === on) return;
+            app.classList.toggle("nav-open", on);
+            open.setAttribute("aria-expanded", String(on));
+            (on ? side : open).focus({ preventScroll: true });
+          };
+          open.addEventListener("click", function () { setNav(true); });
+          scrim.addEventListener("click", function () { setNav(false); });
+          document.addEventListener("keydown", function (e) { if (e.key === "Escape") setNav(false); });
         }
         var toggle = document.getElementById("theme-toggle");
         function dark() {
@@ -113,19 +124,61 @@ const nav = [
           paint();
           toggle.addEventListener("click", function () {
             var next = dark() ? "light" : "dark";
-            document.documentElement.dataset.theme = next;
+            var root = document.documentElement;
+            root.classList.add("theme-switching");
+            root.dataset.theme = next;
+            window.paintThemeColor(next);
+            void root.offsetWidth;
+            requestAnimationFrame(function () { root.classList.remove("theme-switching"); });
             try { localStorage.setItem("tf-theme", next); } catch (e) {}
             paint();
           });
         }
+        var host = document.getElementById("toasts");
+        var canPop = host && typeof host.showPopover === "function";
+        if (canPop) { host.setAttribute("popover", "manual"); host.showPopover(); }
+        /** Change the stack, then let the other messages glide from where they were. Safe to interrupt. */
+        function restack(change) {
+          var still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+          var rows = Array.from(host.children).map(function (el) { return [el, el.getBoundingClientRect().top]; });
+          change();
+          if (still) return;
+          rows.forEach(function (row) {
+            var el = row[0];
+            if (!el.isConnected || el.classList.contains("leaving")) return;
+            if (el.glide) el.glide.cancel();
+            var moved = row[1] - el.getBoundingClientRect().top;
+            if (Math.abs(moved) > 1) el.glide = el.animate([{ translate: "0 " + moved + "px" }, { translate: "0 0" }], { duration: 300, easing: "ease" });
+          });
+        }
         window.toast = function (message, kind) {
-          var host = document.getElementById("toasts");
           if (!host) return;
+          // A dialog opened after us covers us: step back on top of it.
+          if (canPop && document.querySelector("dialog[open]")) { host.hidePopover(); host.showPopover(); }
           var el = document.createElement("div");
           el.className = "toast" + (kind === "error" ? " error" : "");
           el.textContent = message;
-          host.appendChild(el);
-          setTimeout(function () { el.remove(); }, kind === "error" ? 6000 : 3500);
+          restack(function () { host.appendChild(el); });
+          var left = kind === "error" ? 6000 : 3500;
+          var since = 0, timer = 0, over = false;
+          function leave() {
+            document.removeEventListener("visibilitychange", run);
+            el.classList.add("leaving");
+            setTimeout(function () { restack(function () { el.remove(); }); }, 200);
+          }
+          // The time only runs while the message can be read: not in a hidden tab, not under the pointer.
+          function run() {
+            clearTimeout(timer);
+            if (since) left -= Date.now() - since;
+            since = 0;
+            if (document.hidden || over) return;
+            since = Date.now();
+            timer = setTimeout(leave, Math.max(left, 0));
+          }
+          el.addEventListener("pointerenter", function (e) { if (e.pointerType === "mouse") { over = true; run(); } });
+          el.addEventListener("pointerleave", function () { if (over) { over = false; run(); } });
+          document.addEventListener("visibilitychange", run);
+          run();
         };
       })();
     </script>

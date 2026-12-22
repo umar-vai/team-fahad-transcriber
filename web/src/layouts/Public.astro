@@ -32,7 +32,7 @@ const links = [
               <a class="btn" href="/login?next=/">Start free</a>
             </>
           )}
-          <button class="btn quiet icon-only pub-menu-btn" type="button" aria-label="Open menu" aria-expanded="false" id="pub-menu-btn"><Icon name="menu" /></button>
+          <button class="btn quiet icon-only pub-menu-btn" type="button" aria-label="Open menu" aria-expanded="false" aria-controls="pub-mobile-nav" id="pub-menu-btn"><Icon name="menu" /></button>
         </div>
       </div>
       <nav class="pub-mobile-nav" id="pub-mobile-nav" aria-label="Mobile">
@@ -81,11 +81,19 @@ const links = [
       var btn = document.getElementById("pub-menu-btn");
       var nav = document.getElementById("pub-mobile-nav");
       if (!btn || !nav) return;
-      btn.addEventListener("click", function () {
-        var open = nav.classList.toggle("open");
+      function set(open) {
+        nav.classList.toggle("open", open);
         btn.setAttribute("aria-expanded", String(open));
+        btn.setAttribute("aria-label", open ? "Close menu" : "Open menu");
+      }
+      btn.addEventListener("click", function () { set(!nav.classList.contains("open")); });
+      nav.addEventListener("click", function (e) { if (e.target.tagName === "A") set(false); });
+      document.addEventListener("click", function (e) { if (!e.target.closest(".pub-head")) set(false); });
+      document.addEventListener("keydown", function (e) {
+        if (e.key !== "Escape" || !nav.classList.contains("open")) return;
+        set(false);
+        btn.focus();
       });
-      nav.addEventListener("click", function (e) { if (e.target.tagName === "A") nav.classList.remove("open"); });
     })();
   </script>
 </Base>

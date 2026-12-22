@@ -55,15 +55,24 @@ export function initTooltips(): void {
   tip.className = "chart-tip";
   tip.setAttribute("role", "tooltip");
   document.body.appendChild(tip);
+  let hidAt = 0;
   const show = (el: HTMLElement) => {
+    // The first tooltip fades in; the next ones, right after it, are simply there.
+    if (!tip!.classList.contains("on")) tip!.classList.toggle("instant", Date.now() - hidAt < 300);
+    else tip!.classList.add("instant");
     tip!.textContent = el.dataset.tip || "";
-    tip!.style.display = "block";
+    tip!.classList.add("on");
     const r = el.getBoundingClientRect();
     const w = tip!.offsetWidth;
     tip!.style.left = `${Math.min(window.innerWidth - w - 8, Math.max(8, r.left + r.width / 2 - w / 2))}px`;
     tip!.style.top = `${Math.max(8, r.top - tip!.offsetHeight - 8)}px`;
   };
-  const hide = () => (tip!.style.display = "none");
+  const hide = () => {
+    if (!tip!.classList.contains("on")) return;
+    hidAt = Date.now();
+    tip!.classList.add("instant");
+    tip!.classList.remove("on");
+  };
   document.addEventListener("mouseover", (e) => {
     const el = (e.target as HTMLElement).closest<HTMLElement>("[data-tip]");
     el ? show(el) : hide();

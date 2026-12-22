@@ -101,3 +101,25 @@ export function download(name: string, data: string | Uint8Array, type: string):
   link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 2000);
 }
+
+/** "1 word", "2 words", "1,204 words". */
+export const count = (n: unknown, one: string, many = `${one}s`): string => `${Number(n || 0).toLocaleString()} ${Number(n) === 1 ? one : many}`;
+
+const labels = new WeakMap<HTMLElement, { html: string; timer: number }>();
+/** Show a short answer inside a button ("Copied"), keep its width, then bring its icon and label back. */
+export function answerIn(button: HTMLElement, text: string, ms = 1500): void {
+  const before = labels.get(button);
+  if (before) clearTimeout(before.timer);
+  else button.style.minWidth = `${button.offsetWidth}px`;
+  const html = before?.html ?? button.innerHTML;
+  button.textContent = text;
+  const timer = window.setTimeout(() => {
+    button.innerHTML = html;
+    button.style.minWidth = "";
+    labels.delete(button);
+  }, ms);
+  labels.set(button, { html, timer });
+}
+
+/** Smooth scrolling only for people who have not asked for less motion. */
+export const scrollMode = (): ScrollBehavior => (matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth");
