@@ -29,17 +29,18 @@ log = logging.getLogger("live-stt")
 logging.basicConfig(level=logging.INFO)
 
 SAMPLE_RATE = 16_000
-MODEL_NAME = os.getenv("WHISPER_MODEL", "large-v3-turbo")  # use "small" on a CPU-only box
-DEVICE = os.getenv("WHISPER_DEVICE", "auto")  # auto | cuda | cpu
-COMPUTE_TYPE = os.getenv("WHISPER_COMPUTE", "default")  # float16 on GPU, int8 on CPU
+MODEL_NAME = os.getenv("WHISPER_MODEL", "small")  # CPU friendly. With a GPU use "large-v3-turbo" or "large-v3"
+DEVICE = os.getenv("WHISPER_DEVICE", "cpu")  # cpu | cuda | auto
+COMPUTE_TYPE = os.getenv("WHISPER_COMPUTE", "int8")  # int8 on CPU, float16 on GPU
+CPU_THREADS = int(os.getenv("WHISPER_THREADS", "0"))  # 0 = use all cores
 SECRET = os.getenv("LIVE_STT_SECRET", "")  # same value as the website's LIVE_STT_SECRET
 ALLOWED_ORIGINS = {o.strip() for o in os.getenv("ALLOWED_ORIGINS", "").split(",") if o.strip()}
 LANGUAGE = os.getenv("WHISPER_LANGUAGE") or None  # None = auto detect (Bangla + English mixed)
 INITIAL_PROMPT = os.getenv("WHISPER_PROMPT", "আমরা বাংলা এবং English মিশিয়ে কথা বলছি।")
 
-PARTIAL_EVERY = 1.0  # seconds of new audio between partial updates
+PARTIAL_EVERY = float(os.getenv("PARTIAL_EVERY", "1.5"))  # seconds of new audio between partial updates
 PAUSE_SECONDS = 0.8  # this much quiet at the end locks the sentence
-MAX_SEGMENT = 25.0  # lock anyway after this long without a pause
+MAX_SEGMENT = float(os.getenv("MAX_SEGMENT", "15"))  # lock anyway after this long without a pause
 MIN_SPEECH = 0.4  # ignore buffers with less speech than this
 SILENCE_RMS = 0.012  # frame energy below this counts as quiet
 
@@ -53,7 +54,7 @@ def model() -> WhisperModel:
     global _model
     if _model is None:
         log.info("loading %s on %s", MODEL_NAME, DEVICE)
-        _model = WhisperModel(MODEL_NAME, device=DEVICE, compute_type=COMPUTE_TYPE)
+        _model = WhisperModel(MODEL_NAME, device=DEVICE, compute_type=COMPUTE_TYPE, cpu_threads=CPU_THREADS)
     return _model
 
 

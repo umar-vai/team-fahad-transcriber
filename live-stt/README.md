@@ -8,7 +8,9 @@ If this server is not set up, the Live voice tab keeps working as before (Gemini
 
 ## 1. Run the server
 
-Needs Python 3.10+, and a GPU for the best speed (CPU works with `WHISPER_MODEL=small`).
+Needs Python 3.10+. The defaults are for a computer **without a GPU** (model `small`, int8). Use a
+machine with at least 4 CPU cores. Bangla is a little less accurate with `small`; try
+`WHISPER_MODEL=medium` only if the text keeps up with speech on your machine.
 
 ```bash
 cd live-stt
@@ -22,9 +24,9 @@ uvicorn server:app --host 0.0.0.0 --port 8765
 | --- | --- | --- |
 | `LIVE_STT_SECRET` | none (required) | Shared secret used to check the website's short-lived tokens |
 | `ALLOWED_ORIGINS` | any | Comma separated website origins that may connect |
-| `WHISPER_MODEL` | `large-v3-turbo` | `small` or `medium` for CPU, `large-v3` for the best Bangla |
-| `WHISPER_DEVICE` | `auto` | `cuda` or `cpu` |
-| `WHISPER_COMPUTE` | `default` | `float16` on GPU, `int8` on CPU |
+| `WHISPER_MODEL` | `small` | `medium` for better Bangla if the CPU keeps up, `large-v3` only with a GPU |
+| `WHISPER_DEVICE` | `cpu` | `cuda` if a GPU is added later |
+| `WHISPER_COMPUTE` | `int8` | `float16` on GPU |
 | `WHISPER_LANGUAGE` | auto | Force `bn` or `en` if you do not need mixed speech |
 
 The browser needs a secure connection, so put the server behind HTTPS (Caddy, nginx or a Cloudflare
