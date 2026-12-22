@@ -242,7 +242,15 @@ function driveMedia(url: URL): Media {
   };
 }
 
-export async function publicMedia(input: URL): Promise<Response> {
+interface OpenedMedia {
+  response: Response;
+  url: URL;
+  title: string;
+  length: number;
+}
+
+/** Finds the media file behind a public link and starts downloading it. */
+async function openMedia(input: URL, prefer?: "video"): Promise<OpenedMedia> {
   const source = linkSource(input);
   if (!["https:", "http:"].includes(input.protocol) || input.port || input.username || input.password) {
     throw new HttpError(400, "Paste a public link without credentials or a custom port.");
@@ -254,6 +262,8 @@ export async function publicMedia(input: URL): Promise<Response> {
     source === "drive" ? driveMedia(input) : null;
   if (!media) throw new HttpError(400, "Use a public Facebook, Instagram or Google Drive file link here.");
 
+  // The sound-only file is smaller but often in a streaming format that only browsers can open.
+  if (prefer === "video" && media.urls.length > 1) media.urls.push(media.urls.shift());
   let tooLarge = false;
   for (const raw of new Set(media.urls.filter((url): url is string => Boolean(url)))) {
     const url = URL.canParse(raw) ? new URL(raw) : null;
@@ -270,18 +280,30 @@ export async function publicMedia(input: URL): Promise<Response> {
     if (length > MAX_LINK_BYTES) tooLarge = true;
     if (response.ok && response.body && length <= MAX_LINK_BYTES &&
         (/^(audio|video)\//.test(type) || type === "application/octet-stream" || type === "application/mp4")) {
-      const headers = new Headers({
-        "content-type": "application/octet-stream",
-        "content-disposition": "attachment",
-        "cache-control": "no-store",
-        "x-media-title": encodeURIComponent(Array.from(media.title.trim().split("\n")[0]).slice(0, 180).join("").toWellFormed()),
-      });
-      if (length > 0) headers.set("content-length", String(length));
-      return new Response(response.body, { headers });
+      return { response, url: asset.url, length, title: Array.from(media.title.trim().split("\n")[0]).slice(0, 180).join("").toWellFormed() };
     }
     await response.body?.cancel();
   }
   if (tooLarge) throw new HttpError(413, "Linked media exceeds 2 GB. Download it and upload an audio-only file instead.");
   const provider = source === "facebook" ? "Facebook" : source === "instagram" ? "Instagram" : "Google Drive";
   throw new HttpError(422, `${provider} did not provide downloadable media. Check that the video is public, or upload the file instead.`);
+}
+
+export async function publicMedia(input: URL): Promise<Response> {
+  const { response, title, length } = await openMedia(input);
+  const headers = new Headers({
+    "content-type": "application/octet-stream",
+    "content-disposition": "attachment",
+    "cache-control": "no-store",
+    "x-media-title": encodeURIComponent(title),
+  });
+  if (length > 0) headers.set("content-length", String(length));
+  return new Response(response.body, { headers });
+}
+
+/** The direct address and title of a public Facebook or Instagram video, for reading it in parts on the server. */
+export async function publicMediaLink(input: URL): Promise<{ url: string; title: string }> {
+  const { response, url, title } = await openMedia(input, "video");
+  await response.body?.cancel().catch(() => undefined);
+  return { url: url.toString(), title };
 }

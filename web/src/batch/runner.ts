@@ -6,7 +6,7 @@
  * header, transcribe up to 4 parts, save), stores its progress and sets the next alarm.
  *
  * No container is used: each part is a byte range read straight from Google Drive
- * (see lib/audiosplit.ts and lib/drivefetch.ts) and sent to Gemini.
+ * (see lib/filesource.ts) and sent to Gemini.
  *
  * Usage of Cloudflare D1 is kept tiny on purpose: progress lives in this Durable
  * Object's own storage. D1 only gets one row per batch (written at start and end)
@@ -18,11 +18,10 @@ import { inferBanglaLanguage } from "../lib/transcription-quality";
 import { clock, mergePieces, speakerTranscript, type PieceResult, type Segment } from "../lib/segments";
 import { driveFileUrl } from "../lib/drive";
 import { writeBatchDashboard } from "../lib/batchdash";
-import { PROBE_BYTES, MP3_SLACK, UnsupportedAudioError, buildPart, planParts, probeAudio, type AudioInfo } from "../lib/audiosplit";
-import { driveRange } from "../lib/drivefetch";
+import { UnsupportedAudioError, type AudioInfo } from "../lib/audiosplit";
+import { fileSource, probeFile, readPart } from "../lib/filesource";
 import { addNotionTranscript, archiveNotionPage, createNotionFolder, finishNotionFolder, notionConfigured, transcriptBlocks, type NotionFolder } from "../lib/notion";
 import { accountSpreadsheetId, appendSheetRow, createSheetTab, replaceFailedRow, sheetHint, sheetRow, sheetsConfigured, type SheetTab } from "../lib/sheets";
-import { driveAccessToken } from "../lib/autodrive";
 
 export type BatchMode = "smart" | "detailed";
 
@@ -63,7 +62,7 @@ interface PartInfo {
   index: number;
   offset: number;
   duration: number;
-  /** Byte range [start, end) of this part inside the Drive file. */
+  /** Range [start, end) of this part: bytes of the file, or sound samples for MP4 and M4A. */
   start: number;
   end: number;
 }
@@ -374,21 +373,10 @@ export class BatchRunner extends DurableObject<Env> {
 
   private async prepare(item: BatchItem): Promise<number> {
     const config = (await this.config())!;
-    let token: string | undefined;
-    if (config.authDrive) {
-      try {
-        token = await driveAccessToken(config.accountId);
-      } catch (error) {
-        return this.prepFailed(item, message(error));
-      }
-    }
     try {
-      const head = await driveRange(item.fileId, 0, PROBE_BYTES, token);
-      if (!head.bytes.length) throw new UnsupportedAudioError("This file is empty.");
-      const total = head.total ?? head.bytes.length;
-      const audio = probeAudio(head.bytes, total);
+      const { audio, parts } = await probeFile(await this.source(config, item));
       item.audio = audio;
-      item.parts = planParts(audio).map((p) => ({ index: p.index, offset: p.offset, duration: p.duration, start: p.start, end: p.end }));
+      item.parts = parts.map((p) => ({ index: p.index, offset: p.offset, duration: p.duration, start: p.start, end: p.end }));
       item.duration = Math.round(audio.duration);
       item.partsDone = 0;
       item.status = "ready";
@@ -398,7 +386,7 @@ export class BatchRunner extends DurableObject<Env> {
     } catch (error) {
       if (error instanceof UnsupportedAudioError) {
         item.permanent = true;
-        await this.fail(item, `${error.message} Only MP3, WAV and FLAC files are supported, so it was skipped.`);
+        await this.fail(item, `${error.message} MP3, WAV, FLAC, M4A and MP4 files are supported, so it was skipped.`);
         return 0;
       }
       return this.prepFailed(item, message(error));
@@ -496,17 +484,14 @@ export class BatchRunner extends DurableObject<Env> {
     return 0;
   }
 
+  /** The item's file in Drive, opened with the connected account when the files are private. */
+  private source(config: BatchConfig, item: BatchItem) {
+    return fileSource({ kind: "drive", id: item.fileId, accountId: config.authDrive ? config.accountId || "" : undefined });
+  }
+
   private async transcribePart(config: BatchConfig, item: BatchItem, part: PartInfo, codes: string[]): Promise<PieceResult> {
-    const audio = item.audio!;
-    const isLast = part.end >= audio.dataEnd;
-    const token = config.authDrive ? await driveAccessToken(config.accountId) : undefined;
-    // MP3 pieces are read a little past their end so the cut can move to the next frame.
-    const wanted = audio.kind === "mp3" && !isLast ? part.end + MP3_SLACK : part.end;
-    const fetched = await driveRange(item.fileId, part.start, Math.min(wanted, audio.dataEnd), token);
-    if (!fetched.bytes.length) throw new Error("Google Drive returned no data for this part.");
-    const piece = buildPart(audio, { index: part.index, offset: part.offset, duration: part.duration, start: part.start, end: part.end }, fetched.bytes, isLast);
-    const data = piece.data.buffer.slice(piece.data.byteOffset, piece.data.byteOffset + piece.data.byteLength) as ArrayBuffer;
-    const result = await transcribe({ kind: "inline", mimeType: piece.mimeType, data }, config.mode as Mode, codes, config.vocab, part.duration);
+    const input = await readPart(await this.source(config, item), item.audio!, part);
+    const result = await transcribe(input, config.mode as Mode, codes, config.vocab, part.duration);
     return { offset: part.offset, duration: part.duration, transcript: result.transcript, segments: result.segments };
   }
 

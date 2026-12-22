@@ -156,7 +156,7 @@ export async function driveAccessToken(connection?: DriveConnection | string | n
 
 // ---------- Drive listing ----------
 
-async function driveGet(token: string, path: string, params: Record<string, string>): Promise<any> {
+export async function driveGet(token: string, path: string, params: Record<string, string>): Promise<any> {
   const base = env.DRIVE_API_BASE || "https://www.googleapis.com/drive/v3";
   for (let attempt = 0; ; attempt++) {
     const response = await fetch(`${base}/${path}?${new URLSearchParams(params)}`, { headers: { authorization: `Bearer ${token}` } });

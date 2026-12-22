@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { env } from "./stubs/cloudflare-workers.mjs";
 import { LinkJob } from "../src/batch/linkjob.ts";
+import { expectedAac, makeMp4, serveFile } from "./helpers/mp4.mjs";
 
 /** In-memory Durable Object storage with the calls LinkJob uses. */
 function fakeStorage() {
@@ -137,4 +138,54 @@ test("checking a running job restarts it when its alarm was dropped", async () =
   const status = await job.status("user-1");
   assert.equal(status.status, "running");
   assert.ok(await job.ctx.storage.getAlarm());
+});
+
+test("an MP4 link is transcribed from its sound only and saved under the job's own id", async () => {
+  env.GEMINI_API_KEYS = "key-one,key-two";
+  env.GEMINI_API_BASE = "https://gemini.test";
+  const { bytes, pieces, duration } = makeMp4({ samples: 300 });
+  const sent = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    if (String(url).startsWith("https://files.example.com/")) return serveFile(bytes, init.headers);
+    if (String(url).includes("/models?")) {
+      return new Response(JSON.stringify({ models: [{ name: "models/gemini-3.5-flash", supportedGenerationMethods: ["generateContent"] }] }));
+    }
+    sent.push(JSON.parse(init.body).contents[0].parts.find((p) => p.inlineData).inlineData);
+    return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: "Hello from the video" }] } }] }));
+  };
+  try {
+    const rows = [];
+    const job = makeJob(rows);
+    const url = "https://files.example.com/lesson.mp4";
+    await job.start({ ...baseConfig(), url, title: "lesson", duration: null, ranges: [], file: { kind: "url", url }, sourceType: "link" });
+    const state = await runUntilFinished(job);
+    assert.equal(state.status, "done", state.error);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].mimeType, "audio/aac");
+    assert.deepEqual(new Uint8Array(Buffer.from(sent[0].data, "base64")), expectedAac(pieces));
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].args[0], baseConfig().id);
+    assert.ok(rows[0].args.includes("link") && rows[0].args.includes("Hello from the video"));
+    assert.ok(Math.abs((await job.status("user-1")).duration - duration) < 1);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test("a file link that is not a recording fails with a clear message and saves nothing", async () => {
+  const original = globalThis.fetch;
+  globalThis.fetch = async () => new Response("<!doctype html><title>Sign in</title>", { headers: { "content-type": "text/html" } });
+  try {
+    const rows = [];
+    const job = makeJob(rows);
+    const url = "https://files.example.com/page";
+    await job.start({ ...baseConfig(), url, duration: null, ranges: [], file: { kind: "url", url }, sourceType: "link" });
+    const state = await runUntilFinished(job);
+    assert.equal(state.status, "failed");
+    assert.ok(state.error.length > 10);
+    assert.equal(rows.length, 0);
+  } finally {
+    globalThis.fetch = original;
+  }
 });

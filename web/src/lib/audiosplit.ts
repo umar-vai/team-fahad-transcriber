@@ -18,7 +18,7 @@ export interface WavFormat {
 }
 
 export interface AudioInfo {
-  kind: "mp3" | "wav" | "flac";
+  kind: "mp3" | "wav" | "flac" | "mp4";
   /** First byte of the audio data (after tags or the WAV header). */
   dataStart: number;
   /** One past the last byte of the audio data. */
@@ -27,6 +27,8 @@ export interface AudioInfo {
   duration: number;
   bytesPerSec: number;
   wav?: WavFormat;
+  /** MP4, M4A, MOV: where the file's index is (see mp4audio.ts). Their parts count sound samples, not bytes. */
+  mp4?: { start: number; end: number };
 }
 
 export interface PartPlan {
