@@ -42,7 +42,8 @@ export async function youtubeInfo(id: string): Promise<{ title: string; duration
     const seconds = html.match(/"lengthSeconds":"(\d+)"/);
     if (seconds) duration = Number(seconds[1]);
     const name = html.match(/<meta name="title" content="([^"]*)"/) || html.match(/<title>([^<]*)<\/title>/);
-    if (name) title = name[1].replace(/ - YouTube$/, "").replace(/&amp;/g, "&").replace(/&#39;/g, "'").replace(/&quot;/g, '"');
+    // The bot check page has an empty title: keep the placeholder, so oEmbed is asked below.
+    title = name?.[1].replace(/\s*-?\s*YouTube$/, "").replace(/&amp;/g, "&").replace(/&#39;/g, "'").replace(/&quot;/g, '"').trim() || title;
   } catch {}
   if (title === "YouTube video") {
     // The watch page may be YouTube's bot check; oEmbed still gives the title.

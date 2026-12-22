@@ -25,7 +25,7 @@ interface Source {
 
 async function sources(fileId: string, token?: string): Promise<Source[]> {
   const id = encodeURIComponent(fileId);
-  const api = `https://www.googleapis.com/drive/v3/files/${id}`;
+  const api = `${env.DRIVE_API_BASE || "https://www.googleapis.com/drive/v3"}/files/${id}`;
   const params = { alt: "media", supportsAllDrives: "true", acknowledgeAbuse: "true" };
   const list: Source[] = [];
   if (token) list.push({ label: "Drive account", url: `${api}?${new URLSearchParams(params)}`, headers: { authorization: `Bearer ${token}` } });
@@ -66,28 +66,48 @@ export async function readUpTo(response: Response, skip: number, length: number)
   return out.subarray(0, filled);
 }
 
-/** Bytes [start, end) of a Drive file. Throws an Error with a plain message on failure. */
-export async function driveRange(fileId: string, start: number, end: number, token?: string): Promise<DriveBytes> {
+export interface OpenedRange {
+  response: Response;
+  /** Bytes to drop first: the server ignored the range and sends the file from its beginning. */
+  skip: number;
+  /** Whole file size when the server told us. */
+  total: number | null;
+}
+
+/** Asks one address for the bytes [start, end). Null means the range is past the end of the file. */
+export async function openRange(request: (headers: Record<string, string>) => Promise<Response>, start: number, end: number): Promise<OpenedRange | null> {
+  const response = await request({ range: `bytes=${start}-${end - 1}` });
+  if (response.status === 416) return null;
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new Error(`HTTP ${response.status}`);
+  }
+  if ((response.headers.get("content-type") || "").includes("text/html")) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new Error("a web page came back instead of the file");
+  }
+  if (response.status === 206) {
+    const range = response.headers.get("content-range")?.match(/\/(\d+)$/);
+    return { response, skip: 0, total: range ? Number(range[1]) : null };
+  }
+  return { response, skip: start, total: Number(response.headers.get("content-length")) || null };
+}
+
+/** Reads an opened range into memory. */
+export async function readRange(opened: OpenedRange | null, length: number): Promise<DriveBytes> {
+  if (!opened) return { bytes: new Uint8Array(0), total: null };
+  const { response, skip, total } = opened;
+  if (response.status === 206) return { bytes: new Uint8Array(await response.arrayBuffer()), total };
+  // The server ignored Range and sends the whole file: read only what is needed, then stop.
+  return { bytes: await readUpTo(response, skip, length), total };
+}
+
+/** Tries every way to reach a Drive file until one works. Throws an Error with a plain message on failure. */
+async function fromDrive<T>(fileId: string, start: number, end: number, token: string | undefined, use: (opened: OpenedRange | null) => Promise<T>): Promise<T> {
   const problems: string[] = [];
   for (const source of await sources(fileId, token)) {
     try {
-      const response = await fetch(source.url, { headers: { ...source.headers, range: `bytes=${start}-${end - 1}` } });
-      if (response.status === 416) return { bytes: new Uint8Array(0), total: null };
-      if (!response.ok) {
-        problems.push(`${source.label}: HTTP ${response.status}`);
-        continue;
-      }
-      if ((response.headers.get("content-type") || "").includes("text/html")) {
-        problems.push(`${source.label}: Drive sent a web page instead of the file`);
-        continue;
-      }
-      const range = response.headers.get("content-range")?.match(/\/(\d+)$/);
-      if (response.status === 206) {
-        return { bytes: new Uint8Array(await response.arrayBuffer()), total: range ? Number(range[1]) : null };
-      }
-      // The server ignored Range and sends the whole file: read only what is needed, then stop.
-      const length = Number(response.headers.get("content-length")) || null;
-      return { bytes: await readUpTo(response, start, end - start), total: length };
+      return await use(await openRange((headers) => fetch(source.url, { headers: { ...source.headers, ...headers } }), start, end));
     } catch (error) {
       problems.push(`${source.label}: ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -95,4 +115,14 @@ export async function driveRange(fileId: string, start: number, end: number, tok
   throw new Error(
     `Could not read this file from Google Drive. Check that it is shared with the app or as "Anyone with the link". (${problems.join("; ").slice(0, 300)})`,
   );
+}
+
+/** Bytes [start, end) of a Drive file. */
+export function driveRange(fileId: string, start: number, end: number, token?: string): Promise<DriveBytes> {
+  return fromDrive(fileId, start, end, token, (opened) => readRange(opened, end - start));
+}
+
+/** The same bytes as a stream, for reading past a video's picture without keeping it in memory. */
+export function driveOpen(fileId: string, start: number, end: number, token?: string): Promise<OpenedRange | null> {
+  return fromDrive(fileId, start, end, token, async (opened) => opened);
 }

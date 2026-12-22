@@ -7,6 +7,7 @@ Everything runs on Cloudflare:
 | Part | Where | What it does |
 | --- | --- | --- |
 | `web/` | Worker `team-fahad-transcriber` (Astro) | Pages, Google sign-in, Gemini calls, history API |
+| `/mcp` | inside the web Worker | The connector for Claude, ChatGPT and other AI assistants |
 | D1 `team-fahad-transcriber` | Cloudflare D1 | Users, login sessions, transcription history, one summary row per Drive folder |
 | Durable Object `BatchRunner` | inside the web Worker | Runs Google Drive folder batches in the background and keeps their live progress |
 
@@ -76,6 +77,40 @@ Google Sheets tab (Date column in front, same columns as the nightly automation)
 - **No Notion** for bridge PCs (Sheets and History only).
 - Needs `GOOGLE_SERVICE_ACCOUNT_JSON` and `SHEETS_SPREADSHEET_ID` for the sheet rows; without them History still works.
 - D1 migration `0006_bridge.sql` is applied by the deploy workflow.
+
+## AI assistants (MCP connector)
+
+Claude, ChatGPT and other AI assistants can use the transcriber themselves. The person asks in the chat, the
+assistant starts the job here and brings the transcript back. The **AI assistants** page (`/connect`) shows the
+address, the steps for each app and the connected assistants, each with a *Disconnect* button.
+
+**Address:** `https://transcribe.abdullahfahad.com/mcp`
+
+- **Claude:** claude.ai → Customize → Connectors → *Add custom connector* → paste the address → sign in with Google → *Allow*.
+- **ChatGPT:** Plugins (or Settings → Apps; some accounts need Developer mode) → add a custom MCP server → paste the address → OAuth.
+- **Claude Code:** `claude mcp add --transport http teamcriber https://transcribe.abdullahfahad.com/mcp`, then `/mcp`.
+
+| Tool | What it does |
+| --- | --- |
+| `transcribe` | One YouTube, Facebook, Instagram, Google Drive or direct file link, or a file attached in ChatGPT |
+| `transcribe_drive_folder` | Every recording in a Drive folder (up to 500), in the background |
+| `check_transcription` | Progress of a job; waits a little for it to finish |
+| `get_transcript` | The transcript as text, with times, as SRT or as VTT, in pages of 20,000 characters |
+| `search_transcripts` | Finds earlier transcripts by title or words |
+| `find_drive_files` | Finds recordings by name in the connected Drive accounts |
+
+- **Formats:** MP3, WAV, FLAC (up to 12 MB), M4A, MP4 and MOV. For MP4 only the AAC sound is read, with byte ranges
+  and no FFmpeg (`src/lib/mp4audio.ts`). Streaming (fragmented) MP4 files are refused with a clear message.
+- **Private Drive files** can be opened only through a Drive account connected to a team that the person manages.
+  Every other Drive file must be shared as "Anyone with the link".
+- **YouTube length:** when YouTube does not tell our server the length of a video, the assistant is asked to call again
+  with `video_minutes`.
+- **Never twice:** the same request within 6 hours returns the same job, unless the assistant asks for a new one.
+  Each person can start 200 jobs a day this way.
+- Transcripts are saved to the person's **History**. Folders started here make no Notion page and no spreadsheet tab.
+- **Sign-in** is OAuth 2.1 with PKCE, written on D1 (`src/mcp/oauth.ts`). Tokens are stored only as SHA-256 hashes, an
+  access token lasts one hour, and refresh tokens change on every use. `ALLOWED_EMAILS` applies as usual.
+- No new secret is needed. D1 migration `0016_mcp_connector.sql` is applied by the deploy workflow.
 
 ## SmartComm call center (Call insights tab)
 
