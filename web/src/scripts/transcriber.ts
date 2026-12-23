@@ -47,6 +47,7 @@ function showError(message: string): void {
   const box = $("error-box");
   box.textContent = message;
   box.classList.remove("hidden");
+  box.scrollIntoView({ behavior: scrollMode(), block: "nearest" });
 }
 
 function clearError(): void {
@@ -619,12 +620,16 @@ async function runLinkItem(item: QueueItem): Promise<void> {
 
 async function startFolder(): Promise<void> {
   clearError();
-  const url = ($("folder-link") as HTMLInputElement).value.trim();
-  if (!/^https?:\/\/drive\.google\.com\/.*(folders\/|[?&]id=)/i.test(url)) {
-    return showError("Please paste a Google Drive folder link (https://drive.google.com/drive/folders/...).");
+  const input = $("folder-link") as HTMLInputElement;
+  const url = input.value.trim();
+  // The server reads the folder id from the link (also from a link inside other text, or one without https://).
+  if (!url) {
+    input.focus();
+    return showError("Paste the Google Drive folder link first (drive.google.com/drive/folders/...).");
   }
   const mode = (document.querySelector<HTMLInputElement>('input[name="folder-mode"]:checked')?.value) || "smart";
   const button = $("folder-go") as HTMLButtonElement;
+  const label = button.innerHTML;
   button.disabled = true;
   button.textContent = "Reading the folder…";
   try {
@@ -634,7 +639,7 @@ async function startFolder(): Promise<void> {
   } catch (error) {
     showError(error instanceof Error ? error.message : String(error));
     button.disabled = false;
-    button.textContent = "Transcribe whole folder";
+    button.innerHTML = label;
   }
 }
 
@@ -990,6 +995,12 @@ export function initTranscriber(): void {
   });
   $("live-go").addEventListener("click", () => toggleLive());
   $("folder-go").addEventListener("click", () => startFolder());
+  $("folder-link").addEventListener("keydown", (event: KeyboardEvent) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      void startFolder();
+    }
+  });
   window.addEventListener("beforeunload", (event) => {
     if (queueRunning || recorder) event.preventDefault();
   });

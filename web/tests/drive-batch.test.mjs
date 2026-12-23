@@ -104,3 +104,11 @@ test("MP4 and M4A files are listed only when asked for, so the website's folders
   assert.deepEqual(await names({}), ["Class 3.mp3"]);
   assert.deepEqual(await names({ mp4: true }), ["Class 2.m4a", "Class 3.mp3", "Class 10.mp4", "Old / Talk.mov"]);
 });
+
+test("folder links are found inside pasted text and without https://", () => {
+  assert.equal(driveFolderId("  ijtima audio: https://drive.google.com/drive/folders/1nQWBXImnkzWZ8b7I__9VFtc4vg9_HdVc?usp=sharing "), "1nQWBXImnkzWZ8b7I__9VFtc4vg9_HdVc");
+  assert.equal(driveFolderId("drive.google.com/drive/folders/1nQWBXImnkzWZ8b7I__9VFtc4vg9_HdVc"), "1nQWBXImnkzWZ8b7I__9VFtc4vg9_HdVc");
+  assert.equal(driveFolderId("(https://drive.google.com/drive/mobile/folders/1AbCdEfGhIjKlmNO)."), "1AbCdEfGhIjKlmNO");
+  assert.equal(driveFolderId("https://drive.google.com/drive/folders/1AbCdEfGhIjKlmNO\nhttps://drive.google.com/drive/folders/2Other"), "1AbCdEfGhIjKlmNO");
+  assert.equal(driveFolderId(""), null);
+});

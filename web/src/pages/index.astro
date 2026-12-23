@@ -76,7 +76,7 @@ const firstName = (Astro.locals.user?.name || "").split(" ")[0];
 
         <div data-source-panel="folder" class="stack hidden">
           <label>Google Drive folder link
-            <input type="url" id="folder-link" placeholder="https://drive.google.com/drive/folders/..." />
+            <input type="text" inputmode="url" autocomplete="off" spellcheck="false" id="folder-link" placeholder="https://drive.google.com/drive/folders/..." />
           </label>
           <fieldset class="choice">
             <legend>Output style</legend>
