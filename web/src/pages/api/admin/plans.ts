@@ -1,8 +1,8 @@
 import type { APIRoute } from "astro";
 import { env } from "cloudflare:workers";
 import { handler, HttpError, json } from "../../../lib/http";
-import { requireAdmin } from "../../../lib/workspaces";
-import { CURRENCIES, getPlan, listPlans, monthStart, slugPlanId, type Plan } from "../../../lib/plans";
+import { adminEmails, requireAdmin } from "../../../lib/workspaces";
+import { CURRENCIES, getPlan, limitsOn, listPlans, monthKey, monthStart, slugPlanId, type Plan } from "../../../lib/plans";
 
 /** Every plan, who is on which plan, and everyone who signed in (Pricing page). */
 export const GET: APIRoute = handler(async (context) => {
@@ -14,12 +14,20 @@ export const GET: APIRoute = handler(async (context) => {
   ).all<any>()).results;
   const users = (await env.DB.prepare(
     `SELECT u.id, LOWER(u.email) AS email, u.name, u.picture, u.last_login_at,
-       (SELECT COALESCE(SUM(t.duration), 0) FROM transcriptions t WHERE t.user_id = u.id AND t.workspace_id IS NULL AND t.created_at >= ?) AS seconds
+       (SELECT COALESCE(SUM(t.duration), 0) FROM transcriptions t WHERE t.user_id = u.id AND t.workspace_id IS NULL AND t.created_at >= ?1)
+         + (SELECT COALESCE(SUM(r.seconds), 0) FROM usage_removed r WHERE r.user_id = u.id AND r.month = ?2) AS seconds
        FROM users u ORDER BY u.last_login_at DESC LIMIT 1000`,
-  ).bind(monthStart()).all<any>()).results;
+  ).bind(monthStart(), monthKey()).all<any>()).results;
+  const requests = (await env.DB.prepare(
+    `SELECT r.id, r.plan_id, r.period, r.phone, r.message, r.created_at, LOWER(u.email) AS email, u.name, u.picture
+       FROM plan_requests r JOIN users u ON u.id = r.user_id WHERE r.status = 'open' ORDER BY r.created_at`,
+  ).all<any>()).results;
   return json({
     currencies: CURRENCIES,
     plans,
+    admins: adminEmails(),
+    limits: await limitsOn(),
+    requests,
     assignments,
     users: users.map((u) => ({ email: u.email, name: u.name, picture: u.picture, lastLoginAt: u.last_login_at, minutes: Math.round((u.seconds || 0) / 60) })),
   });

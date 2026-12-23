@@ -1,5 +1,6 @@
 ---
 import Base from "../layouts/Base.astro";
+import BulkBar from "../components/BulkBar.astro";
 import Icon from "../components/Icon.astro";
 import { LANGUAGES } from "../lib/gemini";
 import { BATCH_MODES } from "../batch/runner";
@@ -21,6 +22,7 @@ const tabs = current
       ...(current.workspace.feature_drive ? [["drive", "Google Drive", "cloud"]] : []),
       ...(hasCalls ? [] : [callsTab]),
       ["transcripts", "Transcripts", "text"],
+      ...(current.canManage ? [["people", "People", "users"]] : []),
     ]
   : [];
 const askedTab = Astro.url.searchParams.get("tab") || "";
@@ -294,13 +296,32 @@ const roleLabel: Record<string, string> = { admin: "Admin", manager: "Manager", 
             <h2>Team transcripts</h2>
             <p>Everything this team's PCs and Drive accounts transcribed. They are kept here, separate from everyone's personal History.</p>
           </div>
-          <form class="search" id="tx-search" style="width:min(320px,100%)">
-            <Icon name="search" />
-            <input type="search" enterkeyhint="search" name="q" placeholder="Search file names and text" aria-label="Search team transcripts" />
+          <form class="filters" id="tx-search">
+            <select aria-label="Where it came from"><option value="">All sources</option><option value="bridge">Bridge PCs</option><option value="drive">Google Drive</option><option value="smartcomm">Calls</option></select>
+            <div class="search">
+              <Icon name="search" />
+              <input type="search" enterkeyhint="search" name="q" placeholder="Search file names and text" aria-label="Search team transcripts" />
+            </div>
           </form>
         </div>
-        <section class="card flush"><div class="list" id="tx-list"><p class="muted" style="padding:20px">Loading…</p></div></section>
+        <section class="card flush"><BulkBar id="tx-bulk" /><div class="list" id="tx-list"><p class="muted" style="padding:20px">Loading…</p></div></section>
         <button class="btn ghost hidden" id="tx-more" type="button" style="justify-self:center">Load more</button>
+      </section>
+
+      <!-- People -->
+      <section data-panel="people" class="stack hidden">
+        <div class="section-head" style="margin:0">
+          <div><h2>People</h2><p>Everyone who can open this team. Viewers see the dashboards and transcripts and can download them. Managers also change settings. Only an admin can make someone a manager.</p></div>
+        </div>
+        <section class="card flush">
+          <div class="card-body" style="border-bottom:1px solid var(--line)">
+            <form class="input-group" id="people-form">
+              <label>Add viewers <span class="hint">one or more Google account emails, separated by commas</span><input type="text" name="email" placeholder="name@gmail.com, other@gmail.com" required /></label>
+              <button class="btn" type="submit"><Icon name="plus" />Add</button>
+            </form>
+          </div>
+          <div id="people-list"><p class="muted" style="padding:20px">Loading…</p></div>
+        </section>
       </section>
 
       <script is:inline type="application/json" id="auto-boot" set:html={JSON.stringify(boot).replace(/</g, "\\u003c")} />

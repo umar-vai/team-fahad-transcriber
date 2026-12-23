@@ -1,0 +1,166 @@
+---
+/** My plan: the person's plan, minutes, team access and the way to ask for another plan. */
+import { env } from "cloudflare:workers";
+import Base from "../layouts/Base.astro";
+import Icon from "../components/Icon.astro";
+import { accountUsage, featureList, formatPrice, getPlan, latestRequest, minutesLabel, monthStart, publicPlans } from "../lib/plans";
+import { SOURCE_LABEL } from "../lib/labels";
+import { accessibleWorkspaces } from "../lib/workspaces";
+
+const user = Astro.locals.user;
+if (!user) return Astro.redirect(`/login?next=${encodeURIComponent(Astro.url.pathname + Astro.url.search)}`);
+const isAdmin = Astro.locals.isAdmin;
+const [usage, request, plans, teams, bySource] = await Promise.all([
+  accountUsage(user),
+  latestRequest(user.id),
+  publicPlans(),
+  accessibleWorkspaces(user),
+  env.DB.prepare(
+    "SELECT source_type, COUNT(*) AS files, COALESCE(SUM(duration), 0) AS seconds FROM transcriptions WHERE user_id = ? AND workspace_id IS NULL AND created_at >= ? GROUP BY source_type ORDER BY seconds DESC",
+  ).bind(user.id, monthStart()).all<{ source_type: string; files: number; seconds: number }>().then((r) => r.results),
+]);
+const { plan, assignment, used, limit, left, maxFile } = usage;
+const pct = limit ? Math.min(100, Math.round((used / limit) * 100)) : 0;
+const tone = !limit ? "" : used >= limit ? "bad" : pct >= 80 ? "warn" : "";
+const day = (at: number) => new Date(at + 6 * 3600_000).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
+const daysLeft = assignment?.expires_at ? Math.ceil((assignment.expires_at - Date.now()) / 86_400_000) : null;
+const open = request?.status === "open" ? request : null;
+const answered = request && (request.status === "declined" || (request.status === "approved" && plan?.id === request.plan_id)) && request.decided_at! > Date.now() - 14 * 86_400_000 ? request : null;
+const requestPlanName = request ? (await getPlan(request.plan_id))?.name || "the plan" : "";
+const others = plans.filter((p) => p.id !== plan?.id && p.price_monthly !== 0);
+const asked = Astro.url.searchParams.get("plan") || "";
+const chosen = open?.plan_id || (others.some((p) => p.id === asked) ? asked : others.find((p) => p.highlighted)?.id || others[0]?.id || "");
+const yearly = open ? open.period === "year" : Astro.url.searchParams.get("period") === "year";
+const email = String(env.CONTACT_EMAIL || "").trim();
+const phone = String(env.CONTACT_PHONE || "").trim();
+---
+<Base title="My plan · TEAMCRIBER">
+  <div class="page-head">
+    <div>
+      <h1>My plan</h1>
+      <p>Your minutes this month, what your plan includes, and how to get more.</p>
+    </div>
+  </div>
+
+  <div class="stack loose">
+    {answered && (
+      <p class:list={["notice", answered.status === "approved" ? "ok" : ""]}>
+        <Icon name={answered.status === "approved" ? "check" : "info"} />
+        <span>{answered.status === "approved" ? `Your request was accepted: ${requestPlanName} is on.` : `Your request for ${requestPlanName} was not accepted. Contact us if you have a question about it.`}</span>
+      </p>
+    )}
+    {daysLeft !== null && daysLeft <= 7 && (
+      <p class="notice warn"><Icon name="clock" /><span>Your {plan?.name} plan ends on {day(assignment!.expires_at!)}. After that you are back on the free plan. Ask for a renewal below.</span></p>
+    )}
+
+    <section class="card flush">
+      <div class="card-head">
+        <div class="stack tight" style="gap:4px">
+          <h2>{isAdmin ? "Admin" : plan?.name || "No plan"}</h2>
+          <p class="muted small-text">
+            {isAdmin ? "Admins have no limits." : plan?.tagline}
+            {!isAdmin && assignment?.expires_at ? ` · until ${day(assignment.expires_at)}` : ""}
+          </p>
+        </div>
+        {!isAdmin && plan && <strong class="num">{formatPrice(plan.price_monthly, plan.currency)}{plan.price_monthly !== null && <span class="muted small-text"> /month</span>}</strong>}
+      </div>
+      <div class="card-body stack">
+        <div class="usage">
+          <div class="row between">
+            <strong class="num usage-now">{used.toLocaleString("en-US")} <span class="muted">{limit === null ? "minutes this month" : `of ${limit.toLocaleString("en-US")} minutes`}</span></strong>
+            <span class="muted small-text">{limit === null ? "Unlimited" : `${left!.toLocaleString("en-US")} left`} · starts again on {day(usage.resetsAt)}</span>
+          </div>
+          {limit !== null && <div class="progress" role="progressbar" aria-label="Minutes used this month" aria-valuemin="0" aria-valuemax="100" aria-valuenow={pct}><div class={tone} style={`width:${pct}%`}></div></div>}
+        </div>
+        {limit !== null && used >= limit && (
+          <p class:list={["notice small-text", usage.enforced ? "error" : "warn"]}>
+            <Icon name="alert" /><span>{usage.enforced ? "Your minutes for this month are used up, so new recordings do not start. Everything in your History stays open." : "You are over your plan's minutes. Your work still runs for now. Please choose a bigger plan if you need this much every month."}</span>
+          </p>
+        )}
+        <dl class="facts">
+          <div><dt>Longest single file</dt><dd>{maxFile === null ? "No limit" : `${maxFile.toLocaleString("en-US")} minutes`}</dd></div>
+          {bySource.map((row) => <div><dt>{SOURCE_LABEL[row.source_type] || row.source_type}</dt><dd>{Math.round(row.seconds / 60).toLocaleString("en-US")} min · {row.files} {row.files === 1 ? "file" : "files"}</dd></div>)}
+        </dl>
+        <p class="muted small-text" style="margin:0">Only your own transcripts count here. Work done by a team's PCs and Drive accounts belongs to the team.</p>
+      </div>
+    </section>
+
+    {teams.length > 0 && !isAdmin && (
+      <section class="card flush">
+        <div class="card-head"><h3>My teams</h3></div>
+        {teams.map((t) => (
+          <a class="list-item" href={`/auto?team=${encodeURIComponent(t.workspace.id)}`}>
+            <span class="li-icon"><Icon name="users" /></span>
+            <span class="li-main"><span class="li-title">{t.workspace.name}</span><span class="li-sub">{t.canManage ? "Manager: you can change settings and add viewers" : "Viewer: you can see and download everything"}</span></span>
+          </a>
+        ))}
+      </section>
+    )}
+
+    {!isAdmin && others.length > 0 && (
+      <section class="card stack" id="upgrade">
+        <div>
+          <h2>{open ? "Your request" : "Get more minutes"}</h2>
+          <p class="muted small-text">{open ? `You asked for ${requestPlanName} on ${day(open.created_at)}. We will contact you about the payment and then turn it on. You can still change the request.` : "Choose a plan and send the request. We contact you about the payment and turn the plan on."}</p>
+        </div>
+        <form id="plan-request" class="stack">
+          <fieldset class="choice plan-choice">
+            <legend class="sr-only">Plan</legend>
+            {others.map((p) => (
+              <label>
+                <input type="radio" name="plan" value={p.id} checked={p.id === chosen} data-yearly={p.price_yearly ? "1" : ""} />
+                <span>
+                  <strong>{p.name} <span class="muted num">{formatPrice(p.price_monthly, p.currency)}{p.price_monthly !== null ? "/month" : ""}</span></strong>
+                  <small class="muted">{minutesLabel(p.minutes_month)}{p.max_file_minutes ? `, files up to ${p.max_file_minutes} minutes` : ""}</small>
+                  <small class="muted">{featureList(p).slice(0, 3).join(" · ")}</small>
+                </span>
+              </label>
+            ))}
+          </fieldset>
+          <div class="grid-3">
+            <label>Pay<select name="period"><option value="month">Every month</option><option value="year" selected={yearly}>Once a year</option></select></label>
+            <label>Phone or WhatsApp <span class="hint">so we can reach you faster</span><input type="tel" name="phone" maxlength="40" autocomplete="tel" value={open?.phone || ""} /></label>
+            <label>Message <span class="hint">optional</span><input type="text" name="message" maxlength="1000" value={open?.message || ""} placeholder="e.g. we are a team of 5" /></label>
+          </div>
+          <div class="row">
+            <button class="btn" type="submit"><Icon name="check" />{open ? "Update request" : "Send request"}</button>
+            {open && <button class="btn ghost" type="button" id="cancel-request">Take back the request</button>}
+            <a class="btn quiet" href="/pricing">Compare all plans</a>
+          </div>
+        </form>
+        {(email || phone) && <p class="muted small-text" style="margin:0">Questions? {email && <a href={`mailto:${email}`}>{email}</a>}{email && phone && " · "}{phone && <a href={`tel:${phone.replace(/[^+\d]/g, "")}`}>{phone}</a>}</p>}
+      </section>
+    )}
+  </div>
+</Base>
+<script>
+  const toast = (message: string, kind?: "error") => (window as any).toast?.(message, kind);
+  const form = document.getElementById("plan-request") as HTMLFormElement | null;
+  if (form) {
+    const period = form.elements.namedItem("period") as unknown as HTMLSelectElement;
+    const sync = () => {
+      const plan = form.querySelector<HTMLInputElement>('input[name="plan"]:checked');
+      const year = period.querySelector<HTMLOptionElement>('option[value="year"]')!;
+      year.disabled = !plan?.dataset.yearly;
+      if (year.disabled) period.value = "month";
+    };
+    form.addEventListener("change", sync);
+    sync();
+    const send = async (button: HTMLButtonElement, method: string, body?: unknown) => {
+      button.disabled = true;
+      const response = await fetch("/api/account/request", { method, headers: { "content-type": "application/json" }, body: body ? JSON.stringify(body) : undefined }).catch(() => null);
+      const answer: any = await response?.json().catch(() => null);
+      if (response?.ok) {
+        history.replaceState(null, "", "/account#upgrade");
+        return location.reload();
+      }
+      button.disabled = false;
+      toast(answer?.error || "Could not send it. Check your internet connection and try again.", "error");
+    };
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      void send(form.querySelector<HTMLButtonElement>('button[type="submit"]')!, "POST", Object.fromEntries(new FormData(form)));
+    });
+    document.getElementById("cancel-request")?.addEventListener("click", (event) => void send(event.currentTarget as HTMLButtonElement, "DELETE"));
+  }
+</script>

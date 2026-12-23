@@ -1,7 +1,7 @@
 import type { APIRoute } from "astro";
 import { LANGUAGES, transcribe, type Mode } from "../../../lib/gemini";
 import { handler, HttpError, json } from "../../../lib/http";
-import { authDevice, settingsFor } from "../../../lib/bridge";
+import { assertMaySend, authDevice, settingsFor } from "../../../lib/bridge";
 import { inferBanglaLanguage } from "../../../lib/transcription-quality";
 
 const MAX_BYTES = 14 * 1024 * 1024; // Base64 must stay under Gemini's 20 MB request limit.
@@ -12,6 +12,7 @@ const MAX_BYTES = 14 * 1024 * 1024; // Base64 must stay under Gemini's 20 MB req
  */
 export const POST: APIRoute = handler(async (context) => {
   const device = await authDevice(context.request);
+  await assertMaySend(device);
   const { request, url } = context;
   const mimeType = (request.headers.get("content-type") || "").split(";")[0].trim();
   if (!/^audio\/[\w.+-]+$/.test(mimeType)) throw new HttpError(415, "Send audio data.");

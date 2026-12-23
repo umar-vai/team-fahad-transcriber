@@ -43,11 +43,11 @@ const values = [
       <p>TEAMCRIBER is designed and developed by Umar Vai for Magnus Inc., together with Team Fahad, the first team to use it every day. Their feedback shapes every feature, from speaker subtitles to nightly Google Drive automation.</p>
 
       <h2 id="contact">Contact</h2>
-      <p>For plans, team setups, invoices or help, get in touch with the Magnus Inc. team.</p>
+      <p>For plans, team setups, invoices or help, get in touch with the Magnus Inc. team.{!email && !phone && " Sign in, open My plan and send us a message with your phone number. We answer every request."}</p>
       <div class="contact-cards">
         {email && <a class="contact-card" href={`mailto:${email}`}><Icon name="external" /><span><strong>Email</strong>{email}</span></a>}
         {phone && <a class="contact-card" href={`tel:${phone.replace(/[^+\d]/g, "")}`}><Icon name="mic" /><span><strong>Phone</strong>{phone}</span></a>}
-        <a class="contact-card" href="/login?next=/"><Icon name="users" /><span><strong>Already a customer?</strong>Sign in and ask your team admin</span></a>
+        <a class="contact-card" href="/login?next=/account"><Icon name="users" /><span><strong>Ask for a plan</strong>Sign in and send a request</span></a>
       </div>
 
       <h2 id="privacy">Privacy</h2>

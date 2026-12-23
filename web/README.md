@@ -24,15 +24,15 @@ Everything runs on Cloudflare:
 - **Other media links:** public Facebook videos and Reels, Instagram video posts and Reels, and single Google Drive files are fetched through the Worker without a media container. Direct audio or video files must allow cross-origin downloads in the browser. The tab processes one media file at a time using the browser's audio decoder, up to 100 MB per linked file.
 - While browser transcription is processing links, files or live voice, navigation opens in a new tab so the work can finish.
 - **Google Drive folder:** paste a public folder link and pick Smart clean or
-  Subtitles (timed). The server lists every **MP3, WAV and FLAC** file (subfolders
+  Subtitles (timed). The server lists every **MP3, WAV, FLAC, M4A, MP4 and MOV** file (subfolders
   too, sorted by name so "2" comes before "10") and works through them one by
   one in a `BatchRunner` Durable Object, so the browser can be closed. Each file
   is cut into pieces of about 5 minutes (or at most 10 MB) by reading byte ranges
   straight from Drive (`src/lib/drivefetch.ts`, `src/lib/audiosplit.ts`), with no
-  FFmpeg and no container, and every piece is sent to Gemini. Each finished file
-  is saved to History, gets a row in the folder's Notion table and a row in the
-  folder's Google Sheets tab. Failed files are listed as "Failed"; "Retry failed"
-  replaces those rows when they succeed. Other formats (mp4, m4a ...) are skipped.
+  FFmpeg and no container, and every piece is sent to Gemini. Of MP4, M4A and MOV files only the
+  sound is read. Each finished file is saved to History. For admins and members of the original
+  team it also gets a row in the folder's Notion table and Google Sheets tab; other people's
+  transcripts never go there. "Retry failed" tries failed files again. Other formats are skipped.
   Progress is shown on the **Folders** page.
 - **Low Cloudflare usage:** live progress is stored in the Durable Object, not in
   D1. D1 gets one row per folder (written at start and end) and one history row
@@ -41,6 +41,22 @@ Everything runs on Cloudflare:
   seconds) and each piece is transcribed right away.
 - The Worker asks Gemini which models the key can use, skips retired models and
   remembers the one that works. Model "thinking" is set to minimal for speed.
+
+## Accounts, plans and limits
+
+- **My plan** (`/account`): everyone sees their plan, the minutes used this month (Bangladesh time), what is left, when
+  the plan ends and which teams they are in. The same meter is in the side menu. They can ask for another plan there.
+- **Plan requests** arrive on **Pricing and plans** (admins, with a counter in the menu). *Accept* turns the plan on with
+  an end date; *Decline* closes the request. Payment itself happens outside the website.
+- **Plan limits** are a switch on the same page, **off by default**. Off: usage is shown, nobody is stopped. On: when the
+  month's minutes are used up, or a file is longer than the plan allows, new recordings do not start (uploads, links,
+  folders, personal Bridge PCs and AI assistants). In a running folder the files that do not fit are marked Failed and
+  *Retry failed* takes them later. Admins and team work have no limit.
+- Deleting a transcript does not give its minutes back (`usage_removed`).
+- **History**: search, filter by kind, pages, download or delete several at once. A transcript's text, subtitle lines and
+  speaker names can be corrected on its page.
+- **Team people:** managers add and remove *viewers* on the team's **People** tab. Only admins make managers.
+- D1 migration `0017_accounts.sql` is applied by the deploy workflow.
 
 ## Nightly automation for Drive "Computers" (Auto page)
 
@@ -71,6 +87,7 @@ A Windows app (`bridge/`) on each PC watches a folder and sends every new audio 
 are back, `/api/bridge/complete` merges them, saves the transcript to History and appends a row to the PC's own
 Google Sheets tab (Date column in front, same columns as the nightly automation).
 
+- **Switched off or over the limit:** when a team's Bridge PCs are switched off, or a personal PC's owner is over the plan limit, the server answers 429: the app keeps the files and sends them later.
 - **Pair a PC:** on the **Auto** page type a name, press *Get pairing code*, enter the code in the bridge app (valid 15 minutes, works once). The PC gets its own token; only its SHA-256 hash is stored. *Remove* on the Auto page revokes it at once.
 - **Auto page** shows each PC live (online, transcribing, waiting, failed, today's count); output style and language for all PCs are set there too.
 - **Never twice:** `bridge_files` keeps a fingerprint per file per PC. A repeated *complete* call (after a network error) is safe: the same History row and the same sheet row are used. Failed files get a *Failed* row that is replaced when the file later works.

@@ -20,6 +20,13 @@ export interface Result {
   /** Shayari mode: sections so far, and whether the Bangla meaning is still on its way. */
   shayari?: ShayariSections;
   meaningState?: "loading" | "failed";
+  /** Why this result is not in History, and the way to try again. */
+  saveError?: string;
+  save?: () => Promise<void>;
+  /** Made once per result, so a save that is repeated never makes a second History entry. */
+  saveId?: string;
+  /** The person may change this transcript (false for viewers of a team). */
+  canEdit?: boolean;
 }
 
 function stamp(seconds: number, comma: boolean): string {

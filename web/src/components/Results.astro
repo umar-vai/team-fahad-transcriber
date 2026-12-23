@@ -1,11 +1,17 @@
 ---
 /** Result panel. Filled in by src/scripts/results.ts. */
 import Icon from "./Icon.astro";
+
+interface Props {
+  /** The transcript's own page uses the title as its main heading. */
+  heading?: "h1" | "h2";
+}
+const { heading: Heading = "h2" } = Astro.props;
 ---
 <section id="results" class="card flush hidden" aria-live="polite">
   <div class="card-head">
     <div class="stack tight" style="min-width:0">
-      <h2 id="result-title">Transcript</h2>
+      <Heading id="result-title">Transcript</Heading>
       <div class="chips" id="result-chips"></div>
     </div>
     <div class="row">
@@ -15,42 +21,65 @@ import Icon from "./Icon.astro";
     </div>
   </div>
   <div class="card-body">
-    <p class="notice small-text hidden" id="result-note" style="margin-bottom:14px"></p>
-    <div class="tabs" role="tablist">
-      <button role="tab" aria-selected="true" data-tab="text" type="button"><Icon name="text" />Transcript</button>
-      <button role="tab" aria-selected="false" data-tab="subs" type="button"><Icon name="clock" />Subtitles</button>
-      <button role="tab" aria-selected="false" data-tab="ai" type="button"><Icon name="sparkle" />AI tools</button>
-      <button role="tab" aria-selected="false" data-tab="files" type="button"><Icon name="download" />Downloads</button>
+    <div class="notice warn hidden" id="save-problem" role="alert" style="margin-bottom:14px;align-items:center;flex-wrap:wrap">
+      <Icon name="alert" /><span id="save-problem-text" style="flex:1 1 260px"></span>
+      <button class="btn small" id="save-again" type="button">Save again</button>
     </div>
-    <div data-panel="text">
-      <div class="search" style="margin-bottom:12px">
-        <Icon name="search" />
-        <input type="search" enterkeyhint="search" id="find" placeholder="Search in transcript" />
+    <p class="notice small-text hidden" id="result-note" style="margin-bottom:14px"></p>
+    <div class="tabs" role="tablist" aria-label="Transcript views">
+      <button role="tab" aria-selected="true" data-tab="text" id="tab-text" aria-controls="panel-text" type="button"><Icon name="text" />Transcript</button>
+      <button role="tab" aria-selected="false" data-tab="subs" id="tab-subs" aria-controls="panel-subs" type="button"><Icon name="clock" />Subtitles</button>
+      <button role="tab" aria-selected="false" data-tab="ai" id="tab-ai" aria-controls="panel-ai" type="button"><Icon name="sparkle" />AI tools</button>
+      <button role="tab" aria-selected="false" data-tab="files" id="tab-files" aria-controls="panel-files" type="button"><Icon name="download" />Downloads</button>
+    </div>
+    <div data-panel="text" id="panel-text" role="tabpanel" aria-labelledby="tab-text">
+      <div class="row" style="margin-bottom:12px;flex-wrap:nowrap">
+        <div class="search" id="find-box" style="flex:1">
+          <Icon name="search" />
+          <input type="search" enterkeyhint="search" id="find" placeholder="Search in transcript" aria-label="Search in transcript" />
+        </div>
+        <button class="btn ghost hidden" id="edit-text" type="button"><Icon name="edit" />Edit</button>
       </div>
       <div class="transcript" id="transcript-view"></div>
+      <div class="stack hidden" id="edit-text-box">
+        <textarea id="edit-text-input" class="edit-area" aria-label="Transcript text"></textarea>
+        <div class="row end">
+          <button class="btn ghost" type="button" data-edit-cancel>Cancel</button>
+          <button class="btn" type="button" id="edit-text-save"><Icon name="check" />Save changes</button>
+        </div>
+      </div>
     </div>
-    <div data-panel="subs" class="hidden">
+    <div data-panel="subs" id="panel-subs" role="tabpanel" aria-labelledby="tab-subs" class="hidden">
+      <div class="stack hidden" id="edit-subs-box" style="margin-bottom:12px">
+        <p class="notice info small-text"><Icon name="info" /><span>Click a line to correct it, or empty it to remove it. Change a name here and it changes on every line.</span></p>
+        <div class="grid-3" id="edit-speakers"></div>
+        <div class="row end">
+          <button class="btn ghost" type="button" data-edit-cancel>Cancel</button>
+          <button class="btn" type="button" id="edit-subs-save"><Icon name="check" />Save changes</button>
+        </div>
+      </div>
       <div class="row" style="margin-bottom:12px">
+        <button class="btn ghost small hidden" id="edit-subs" type="button"><Icon name="edit" />Edit lines and speakers</button>
         <button class="btn ghost small" data-copy-kind="plain" type="button"><Icon name="copy" />Copy text</button>
         <button class="btn ghost small" data-copy-kind="timed" type="button"><Icon name="clock" />Copy with times</button>
       </div>
       <div class="segments" id="segments-view"></div>
     </div>
-    <div data-panel="ai" class="hidden stack">
+    <div data-panel="ai" id="panel-ai" role="tabpanel" aria-labelledby="tab-ai" class="hidden stack">
       <div class="row">
         <button class="btn ghost small" data-ai="summary" type="button">Summary and key points</button>
         <button class="btn ghost small" data-ai="explain" type="button">Explain clearly</button>
         <button class="btn ghost small" data-ai="content" type="button">Creator content pack</button>
       </div>
       <div class="row">
-        <select id="translate-target" style="width:auto">
+        <select id="translate-target" aria-label="Translate to" style="width:auto">
           <option>Bangla</option><option>English</option><option>Arabic</option><option>Hindi</option>
         </select>
         <button class="btn ghost small" data-ai="translate" type="button"><Icon name="globe" />Translate full transcript</button>
       </div>
       <div id="ai-output" class="stack"></div>
     </div>
-    <div data-panel="files" class="hidden row">
+    <div data-panel="files" id="panel-files" role="tabpanel" aria-labelledby="tab-files" class="hidden row">
       <button class="btn ghost small" data-dl="txt" type="button">TXT</button>
       <button class="btn ghost small" data-dl="srt" type="button">SRT subtitles</button>
       <button class="btn ghost small" data-dl="vtt" type="button">VTT subtitles</button>

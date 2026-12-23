@@ -1,6 +1,7 @@
 ---
 import Icon from "../components/Icon.astro";
 import Logo from "../components/Logo.astro";
+import { accountUsage, openRequestCount } from "../lib/plans";
 
 interface Props {
   title?: string;
@@ -17,12 +18,17 @@ const isAdmin = Astro.locals.isAdmin;
 const autoAccess = Astro.locals.autoAccess;
 const path = Astro.url.pathname;
 const active = (prefix: string) => (prefix === "/" ? path === "/" : path.startsWith(prefix));
+// Everyone sees their minutes on every page; admins (no limits) see waiting plan requests instead.
+const usage = user && !bare && !isAdmin ? await accountUsage(user) : null;
+const requests = user && !bare && isAdmin ? await openRequestCount() : 0;
+const usedPct = usage?.limit ? Math.min(100, Math.round((usage.used / usage.limit) * 100)) : 0;
 const initial = (user?.name || user?.email || "?").trim()[0] || "?";
 const nav = [
   { href: "/", label: "Transcribe", icon: "wave" },
   { href: "/history", label: "History", icon: "history" },
   { href: "/batches", label: "Drive folders", icon: "folder" },
   { href: "/connect", label: "AI assistants", icon: "link" },
+  { href: "/account", label: "My plan", icon: "tag" },
 ];
 ---
 <!doctype html>
@@ -73,11 +79,17 @@ const nav = [
                 <a href="/admin" class:list={["nav-link", { active: path === "/admin" }]}><Icon name="shield" />Admin</a>
               )}
               {isAdmin && (
-                <a href="/admin/pricing" class:list={["nav-link", { active: active("/admin/pricing") }]}><Icon name="tag" />Pricing and plans</a>
+                <a href="/admin/pricing" class:list={["nav-link", { active: active("/admin/pricing") }]}><Icon name="briefcase" />Pricing and plans{requests > 0 && <span class="nav-count" aria-label={`${requests} plan requests waiting`}>{requests}</span>}</a>
               )}
             </nav>
           )}
           <div class="sidebar-foot">
+            {usage?.plan && (
+              <a class="usage-chip" href="/account" title="Your minutes this month">
+                <span><strong>{usage.plan.name}</strong><span>{usage.limit === null ? `${usage.used.toLocaleString("en-US")} min` : `${usage.used.toLocaleString("en-US")} / ${usage.limit.toLocaleString("en-US")} min`}</span></span>
+                {usage.limit !== null && <div class="progress" style="height:4px"><div class={usedPct >= 100 ? "bad" : usedPct >= 80 ? "warn" : ""} style={`width:${usedPct}%`}></div></div>}
+              </a>
+            )}
             <div class="user-chip">
               <span class="avatar">{user.picture ? <img src={user.picture} alt="" referrerpolicy="no-referrer" /> : initial}</span>
               <span class="who"><strong>{user.name || "Signed in"}</strong><span title={user.email}>{user.email}</span></span>

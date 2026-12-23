@@ -68,7 +68,7 @@ export function isMedia(name: string, mimeType?: string): boolean {
   return Boolean(mimeType && /^audio\/(mpeg|mp3|wav|x-wav|wave|vnd\.wave|flac|x-flac)$/i.test(mimeType));
 }
 
-/** MP4, M4A and MOV: the server reads only their sound (see mp4audio.ts). Off for website folders and the nightly job. */
+/** MP4, M4A and MOV: the server reads only their sound (see mp4audio.ts). Off for the nightly job. */
 export function isMp4Media(name: string, mimeType?: string): boolean {
   return /\.(mp4|m4a|m4v|mov)$/i.test(name) || Boolean(mimeType && /^(video\/(mp4|quicktime|x-m4v)|audio\/(mp4|x-m4a|m4a))$/i.test(mimeType));
 }

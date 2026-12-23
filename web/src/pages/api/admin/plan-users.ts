@@ -2,7 +2,7 @@ import type { APIRoute } from "astro";
 import { env } from "cloudflare:workers";
 import { handler, HttpError, json } from "../../../lib/http";
 import { requireAdmin } from "../../../lib/workspaces";
-import { getPlan } from "../../../lib/plans";
+import { assignStatement, endOfDay, getPlan, type Assignment } from "../../../lib/plans";
 
 const EMAIL = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 
@@ -19,18 +19,22 @@ export const POST: APIRoute = handler(async (context) => {
   if (emails.length > 100) throw new HttpError(400, "Add at most 100 people at once.");
   let expires: number | null = null;
   if (body.expiresAt) {
-    expires = Date.parse(String(body.expiresAt));
+    expires = endOfDay(body.expiresAt);
     if (!Number.isFinite(expires)) throw new HttpError(400, "The end date is not a valid date.");
+    if (expires < Date.now()) throw new HttpError(400, "The end date is already over. Choose a date in the future.");
   }
   const note = String(body.note || "").trim().slice(0, 200) || null;
-  const now = Date.now();
-  await env.DB.batch(emails.map((email) =>
-    env.DB.prepare(
-      `INSERT INTO user_plans (email, plan_id, expires_at, note, assigned_by, assigned_at) VALUES (?, ?, ?, ?, ?, ?)
-       ON CONFLICT(email) DO UPDATE SET plan_id = excluded.plan_id, expires_at = excluded.expires_at, note = excluded.note,
-         assigned_by = excluded.assigned_by, assigned_at = excluded.assigned_at`,
-    ).bind(email, plan.id, expires, note, admin.email.toLowerCase(), now),
-  ));
+  // "keep": only the plan changes (the dropdown in the table). The end date and note stay, unless the date is over.
+  const kept = new Map<string, Assignment>();
+  if (body.keep) {
+    const rows = await env.DB.prepare(`SELECT * FROM user_plans WHERE email IN (${emails.map(() => "?").join(",")})`).bind(...emails).all<Assignment>();
+    for (const row of rows.results) kept.set(row.email, row);
+  }
+  await env.DB.batch(emails.map((email) => {
+    const old = kept.get(email);
+    const end = old?.expires_at && old.expires_at > Date.now() ? old.expires_at : null;
+    return assignStatement(email, plan.id, old ? end : expires, old ? old.note : note, admin.email);
+  }));
   return json({ ok: true, added: emails.length });
 });
 

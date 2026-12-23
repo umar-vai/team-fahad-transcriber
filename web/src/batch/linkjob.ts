@@ -18,6 +18,7 @@ import { formatShayari, mergeShayari } from "../lib/shayari";
 import { UnsupportedAudioError, type AudioInfo, type PartPlan } from "../lib/audiosplit";
 import { fileSource, probeFile, readPart, type FileRef } from "../lib/filesource";
 import { HttpError } from "../lib/http";
+import { requireMinutes } from "../lib/plans";
 
 export interface LinkJobConfig {
   id: string;
@@ -191,6 +192,8 @@ export class LinkJob extends DurableObject<Env> {
       state.parts = parts;
       config.ranges = parts.map((part) => ({ start: part.offset, end: part.offset + part.duration }));
       config.duration = Math.round(audio.duration);
+      // The length of a file is only known here. A refusal (HttpError) ends the job with its message.
+      await requireMinutes(config.userId, audio.duration);
       if (parts.length < 2) state.languageDecided = true;
     } catch (error) {
       state.prepareErrors = (state.prepareErrors || 0) + 1;
