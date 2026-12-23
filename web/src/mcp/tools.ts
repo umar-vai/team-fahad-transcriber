@@ -102,7 +102,7 @@ async function describeJob(user: User, job: JobView, origin: string): Promise<st
   }
   const failed = job.files!.filter((file) => file.status === "failed").length;
   const lines = job.files!.slice(0, MAX_LISTED_FILES).map((file, i) =>
-    `${i + 1}. ${file.name}: ${file.status === "done" ? `done, transcript_id: ${file.transcriptId}` : file.status === "failed" ? `failed (${file.error || "unknown error"})` : file.status === "queued" ? "waiting" : "working"}`);
+    `${i + 1}. ${file.name}: ${file.status === "done" ? `done, transcript_id: ${file.transcriptId}` : file.status === "failed" ? `failed (${file.error || "unknown error"})` : file.status === "queued" ? "waiting" : `working${file.detail ? ` (${file.detail})` : ""}`}`);
   if (job.files!.length > MAX_LISTED_FILES) lines.push(`... and ${job.files!.length - MAX_LISTED_FILES} more. See ${origin}/batches/${job.id}`);
   const state = job.status === "running" ? "Still running" : job.status === "cancelled" ? "Stopped" : "Finished";
   const next = job.status === "running"

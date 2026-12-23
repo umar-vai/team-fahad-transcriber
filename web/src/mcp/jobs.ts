@@ -36,7 +36,7 @@ export interface JobView {
   waiting?: boolean;
   error?: string | null;
   transcriptId?: string | null;
-  files?: { name: string; status: string; error: string | null; transcriptId: string | null }[];
+  files?: { name: string; status: string; error: string | null; transcriptId: string | null; detail?: string | null }[];
 }
 
 interface JobRow {
@@ -156,7 +156,10 @@ async function viewJob(user: User, row: JobRow): Promise<JobView | null> {
     const finished = status.items.filter((item) => item.status === "done" || item.status === "failed").length;
     return {
       id: row.id, kind: "folder", title: status.folderName, status: status.status, done: finished, total: status.items.length,
-      files: status.items.map((item) => ({ name: item.name, status: item.status, error: item.error, transcriptId: item.historyId })),
+      files: status.items.map((item) => ({
+        name: item.name, status: item.status, error: item.error, transcriptId: item.historyId,
+        detail: item.detail || (item.parts ? `${item.partsDone} of ${item.parts} parts done` : null),
+      })),
     };
   }
   const status = await env.LINK_JOB.getByName(row.id).status(user.id);
