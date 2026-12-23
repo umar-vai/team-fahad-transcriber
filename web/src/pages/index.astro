@@ -4,10 +4,17 @@ import Results from "../components/Results.astro";
 import Icon from "../components/Icon.astro";
 import Landing from "../components/public/Landing.astro";
 import { apiKeys, LANGUAGES } from "../lib/gemini";
+import { accountUsage, usageProblem } from "../lib/plans";
+import { mayUseSharedExports } from "../lib/workspaces";
 
 // Not signed in: the public home page. Signed in: the transcriber.
 const signedIn = Boolean(Astro.locals.user);
 const connected = apiKeys().length > 0;
+const user = Astro.locals.user;
+const usage = user ? await accountUsage(user) : null;
+const stopped = usage ? usageProblem(usage, 0) : null;
+const low = usage?.limit && !stopped ? usage.used >= usage.limit * 0.8 : false;
+const shared = user ? await mayUseSharedExports(user) : false;
 const firstName = (Astro.locals.user?.name || "").split(" ")[0];
 ---
 {!signedIn ? <Landing /> : (
@@ -17,10 +24,18 @@ const firstName = (Astro.locals.user?.name || "").split(" ")[0];
       <h1>{firstName ? `Welcome back, ${firstName}` : "Transcribe"}</h1>
       <p>Turn audio and video into accurate text with speakers, subtitles, summaries and translations.</p>
     </div>
-    <div class="actions">
-      <span class:list={["pill", connected ? "good" : "bad"]}>{connected ? "Transcription engine ready" : "Gemini key missing"}</span>
-    </div>
   </div>
+
+  {!connected && (
+    <p class="notice error" style="margin-bottom:16px"><Icon name="alert" /><span>Transcription is not available right now. {Astro.locals.isAdmin ? "Admin: the Gemini API key is missing on the server." : "We are working on it. Please try again later."}</span></p>
+  )}
+  {(stopped || low) && (
+    <p class:list={["notice", stopped ? "error" : "warn"]} style="margin-bottom:16px;align-items:center;flex-wrap:wrap">
+      <Icon name={stopped ? "alert" : "clock"} />
+      <span style="flex:1 1 260px">{stopped || `You have used ${usage!.used.toLocaleString("en-US")} of ${usage!.limit!.toLocaleString("en-US")} minutes of your ${usage!.plan?.name} plan this month.`}</span>
+      <a class="btn small" href="/account#upgrade">Get more minutes</a>
+    </p>
+  )}
 
   <div class="stack loose">
     <section class="card flush">
@@ -85,7 +100,7 @@ const firstName = (Astro.locals.user?.name || "").split(" ")[0];
           </fieldset>
           <p class="notice small-text">
             <Icon name="info" />
-            <span>Share the folder as "Anyone with the link". Every video and audio file in it (and its subfolders) is transcribed on the server, so you can close this page. Each finished file is saved to your History, and to Notion and Google Sheets when they are set up.</span>
+            <span>Share the folder as "Anyone with the link". Every MP3, WAV, FLAC, M4A, MP4 and MOV file in it (and its subfolders) is transcribed on the server, so you can close this page. Each finished file is saved to your History{shared ? ", and to Notion and Google Sheets when they are set up" : ""}.</span>
           </p>
           <button class="btn block lg" id="folder-go" type="button"><Icon name="folder" />Transcribe whole folder</button>
         </div>

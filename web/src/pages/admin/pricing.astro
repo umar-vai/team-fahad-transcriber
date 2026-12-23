@@ -21,6 +21,15 @@ if (!Astro.locals.isAdmin) return Astro.redirect("/");
 
   <div class="stats" id="plan-stats" style="margin-bottom:20px"></div>
 
+  <section class="card flush hidden" id="requests-card" style="margin-bottom:20px">
+    <div class="card-head"><div><h3>Plan requests</h3><p>People asked for these plans on their My plan page. Contact them about the payment, then accept.</p></div></div>
+    <div id="request-list"></div>
+  </section>
+
+  <section class="card stack" style="margin-bottom:28px">
+    <label class="switch"><span>Stop people at their plan's limit<small id="limits-note">Loading…</small></span><input type="checkbox" id="limits-switch" disabled /></label>
+  </section>
+
   <section class="stack" style="margin-bottom:28px">
     <div class="section-head" style="margin:0"><div><h2>Plans</h2><p>Hidden plans are not on the home page but can still be given to people.</p></div></div>
     <div class="plan-admin-grid" id="plan-list"><p class="muted">Loading…</p></div>
@@ -36,12 +45,12 @@ if (!Astro.locals.isAdmin) return Astro.redirect("/");
     </div>
     <div class="card-body stack" style="border-bottom:1px solid var(--line)">
       <form id="assign-form" class="assign-grid">
-        <label>Email addresses <span class="hint">one or many, separated by commas or new lines</span>
-          <textarea name="email" rows="2" required placeholder="name@example.com"></textarea>
+        <label>Email addresses
+          <textarea name="email" rows="1" required placeholder="name@example.com, other@example.com"></textarea>
         </label>
         <label>Plan<select name="plan" id="assign-plan"></select></label>
-        <label>Ends on <span class="hint">optional</span><input type="date" name="expiresAt" /></label>
-        <label>Note <span class="hint">optional</span><input type="text" name="note" maxlength="200" placeholder="e.g. paid by bKash, Nov" /></label>
+        <label>Ends on (optional)<input type="date" name="expiresAt" /></label>
+        <label>Note (optional)<input type="text" name="note" maxlength="200" placeholder="e.g. paid by bKash, Nov" /></label>
         <button class="btn" type="submit"><Icon name="check" />Give plan</button>
       </form>
     </div>
@@ -52,6 +61,18 @@ if (!Astro.locals.isAdmin) return Astro.redirect("/");
       </table>
     </div>
   </section>
+
+  <dialog class="modal" id="approve-dialog">
+    <div class="card-head"><div><h3 id="approve-title">Turn on the plan</h3><p id="approve-text"></p></div></div>
+    <form method="dialog" id="approve-form">
+      <label>Ends on <span class="hint">empty = never. The person is warned a week before.</span><input type="date" name="expiresAt" /></label>
+      <label>Note <span class="hint">only admins see it</span><input type="text" name="note" maxlength="200" placeholder="e.g. paid by bKash" /></label>
+      <div class="row end">
+        <button class="btn ghost" value="cancel" type="submit" formnovalidate>Cancel</button>
+        <button class="btn" value="save" type="submit"><Icon name="check" />Turn on the plan</button>
+      </div>
+    </form>
+  </dialog>
 
   <dialog class="modal wide" id="plan-dialog">
     <div class="card-head"><h3 id="plan-dialog-title">New plan</h3></div>

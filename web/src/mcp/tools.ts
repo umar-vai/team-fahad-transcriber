@@ -6,7 +6,7 @@ import type { User } from "../lib/auth";
 import { driveFolderId } from "../lib/drive";
 import { findDriveFolder, searchDrive } from "../lib/driveaccess";
 import { GeminiError, LANGUAGES, UserFacingError, type Mode } from "../lib/gemini";
-import { HttpError } from "../lib/http";
+import { contains, HttpError } from "../lib/http";
 import { MODE_LABEL, lengthLabel } from "../lib/labels";
 import { speakerTranscript, type Segment } from "../lib/segments";
 import { transcriptAccess } from "../lib/workspaces";
@@ -191,12 +191,11 @@ export function buildServer(user: User, origin: string): McpServer {
     annotations: { readOnlyHint: true, openWorldHint: false },
   }, safely(async (input) => {
     const query = input.query.trim();
-    const like = `%${query.replace(/[\\%_]/g, "\\$&")}%`;
     const { results } = await env.DB.prepare(
       `SELECT id, title, language, duration, created_at, substr(transcript, 1, 160) AS preview FROM transcriptions
-        WHERE user_id = ? AND workspace_id IS NULL AND (? = '' OR title LIKE ? ESCAPE '\\' OR transcript LIKE ? ESCAPE '\\')
-        ORDER BY created_at DESC LIMIT ?`,
-    ).bind(user.id, query, like, like, input.limit).all<any>();
+        WHERE user_id = ?1 AND workspace_id IS NULL AND (?2 = '' OR ${contains("title", "?2")} OR ${contains("transcript", "?2")})
+        ORDER BY created_at DESC LIMIT ?3`,
+    ).bind(user.id, query, input.limit).all<any>();
     if (!results.length) return query ? `No transcript contains "${query}".` : "There are no transcripts yet.";
     return results.map((row) =>
       `${row.title} (${[new Date(row.created_at).toISOString().slice(0, 10), lengthLabel(row.duration), row.language].filter(Boolean).join(", ")})\ntranscript_id: ${row.id}\n${String(row.preview).replace(/\s+/g, " ")}...`).join("\n\n");

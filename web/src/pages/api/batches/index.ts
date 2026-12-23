@@ -4,6 +4,8 @@ import { LANGUAGES } from "../../../lib/gemini";
 import { handler, HttpError, json, requireUser } from "../../../lib/http";
 import { driveFolderId, driveFolderUrl } from "../../../lib/drive";
 import { findDriveFolder } from "../../../lib/driveaccess";
+import { requireMinutes } from "../../../lib/plans";
+import { mayUseSharedExports, NO_SHEET } from "../../../lib/workspaces";
 import { BATCH_MODES, type BatchConfig, type BatchMode } from "../../../batch/runner";
 
 /** Folder batches of the signed-in user (one small D1 query). */
@@ -42,12 +44,14 @@ export const POST: APIRoute = handler(async (context) => {
     .filter(Boolean)
     .slice(0, 100);
 
+  await requireMinutes(user.id);
   // Public folders, and private folders of a Drive account connected to a team this person manages.
   const folder = await findDriveFolder(user, folderId);
   if (!folder.files.length) {
     throw new HttpError(400, `No recordings were found in "${folder.name}" or its subfolders. Supported: MP3, WAV, FLAC, M4A, MP4 and MOV. If the files are there, share the folder as "Anyone with the link".`);
   }
 
+  const shared = await mayUseSharedExports(user);
   const id = crypto.randomUUID();
   const config: BatchConfig = {
     id,
@@ -63,6 +67,8 @@ export const POST: APIRoute = handler(async (context) => {
     total: folder.files.length,
     authDrive: folder.accountId !== undefined,
     accountId: folder.accountId,
+    // Other people's transcripts never go to the original team's Notion page and spreadsheet.
+    ...(shared ? {} : { notion: false, spreadsheet: NO_SHEET }),
   };
   await env.DB.prepare(
     `INSERT INTO batches (id, user_id, folder_id, folder_name, folder_url, mode, language, total, status, created_at)

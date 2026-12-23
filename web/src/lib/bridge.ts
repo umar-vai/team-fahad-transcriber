@@ -6,11 +6,12 @@
  */
 import { env, waitUntil } from "cloudflare:workers";
 import { LANGUAGES } from "./gemini";
-import { HttpError } from "./http";
-import { appendSheetRow, createSheetTab, replaceFailedRow, sheetRow, sheetsConfigured, type SheetTab } from "./sheets";
+import { contains, HttpError } from "./http";
+import { accountSpreadsheetId, appendSheetRow, createSheetTab, replaceFailedRow, sheetRow, sheetsConfigured, type SheetTab } from "./sheets";
 import { clock, mergePieces, speakerTranscript, type PieceResult } from "./segments";
 import { dayFromName, dayOf } from "./autodrive";
 import type { BatchMode } from "../batch/runner";
+import { limitProblem } from "./plans";
 import { effectiveSpreadsheet, getWorkspace, type Workspace } from "./workspaces";
 import { mediaKind } from "./analytics";
 import { scoreFile } from "./scoring";
@@ -218,12 +219,32 @@ export async function saveBridgeSettings(workspaceId: string, patch: { mode?: st
   }
 }
 
+async function assertBridgeOn(workspaceId: string): Promise<void> {
+  const workspace = await getWorkspace(workspaceId);
+  if (workspace && !workspace.feature_bridge) throw new HttpError(403, "Bridge PCs are switched off for this team. Ask your manager.");
+}
+
+/**
+ * May this PC send a new file now? Asked before each file and each piece. The answer 429 makes the app keep the file
+ * and try again later, so nothing is marked Failed because a switch was off or a month's minutes were used up.
+ */
+export async function assertMaySend(device: BridgeDevice): Promise<void> {
+  if (device.kind === "personal") {
+    const problem = await limitProblem(device.user_id);
+    if (problem) throw new HttpError(429, problem);
+    return;
+  }
+  const workspace = await deviceWorkspace(device);
+  if (workspace && !workspace.feature_bridge) throw new HttpError(429, "Bridge PCs are switched off for this team. New files wait here until an admin switches them on again.");
+}
+
 // ---------- Pairing ----------
 
 /** A manager of a team asks for a code for a new PC of that team. */
 export async function createPairingCode(userId: string, workspaceId: string, name: string): Promise<{ code: string; expiresAt: number }> {
   const clean = name.trim().slice(0, 60);
   if (!clean) throw new HttpError(400, "Give the PC a name, for example PC-03.");
+  await assertNameFree(workspaceId, clean);
   const now = Date.now();
   await env.DB.prepare("DELETE FROM bridge_pairing WHERE expires_at < ?").bind(now).run();
   const code = pairingCode();
@@ -240,6 +261,7 @@ export async function redeemPairingCode(rawCode: string): Promise<{ token: strin
   // Deleting first makes the code single use even if two requests race.
   const claimed = await env.DB.prepare("DELETE FROM bridge_pairing WHERE code_hash = ? AND expires_at >= ? RETURNING user_id, name, workspace_id").bind(hash, Date.now()).first<{ user_id: string; name: string; workspace_id: string | null }>();
   if (!claimed) throw new HttpError(400, "This code is wrong or has expired. Make a new one on the Auto page.");
+  await assertBridgeOn(claimed.workspace_id || DEFAULT_WORKSPACE);
   const token = randomToken(32);
   const deviceId = crypto.randomUUID();
   await env.DB.prepare("INSERT INTO bridge_devices (id, user_id, name, token_hash, created_at, last_seen_at, workspace_id) VALUES (?, ?, ?, ?, ?, ?, ?)")
@@ -336,6 +358,7 @@ export async function linkChoices(pin: string): Promise<LinkChoice[]> {
  */
 export async function linkDevice(pin: string, key: string, newName?: unknown): Promise<{ token: string; deviceId: string; name: string; team?: string }> {
   const { userId, workspaceId } = await checkLinkPin(pin);
+  await assertBridgeOn(workspaceId);
   const [kind, id] = String(key || "").split(/:(.+)/);
   const token = randomToken(32);
   const tokenHash = await sha256(token);
@@ -566,10 +589,17 @@ async function deviceSheet(device: BridgeDevice): Promise<SheetTab | null> {
   // The team's own spreadsheet; only the original team falls back to the shared team spreadsheet.
   const sheet = effectiveSpreadsheet(null, workspace);
   if (!sheetsConfigured(sheet)) return null;
-  if (device.sheet_json) return JSON.parse(device.sheet_json);
+  // A tab saved for another spreadsheet (the team's link changed since) is not used any more.
+  const usable = (saved: string | null | undefined): SheetTab | null => {
+    const tab: SheetTab | null = saved ? JSON.parse(saved) : null;
+    return tab && (!tab.spreadsheetId || tab.spreadsheetId === accountSpreadsheetId(sheet)) ? tab : null;
+  };
+  const known = usable(device.sheet_json);
+  if (known) return known;
   // Another request may have created the tab a moment ago.
   const fresh = await env.DB.prepare("SELECT sheet_json FROM bridge_devices WHERE id = ?").bind(device.id).first<{ sheet_json: string | null }>();
-  if (fresh?.sheet_json) return JSON.parse(fresh.sheet_json);
+  const other = usable(fresh?.sheet_json);
+  if (other) return other;
   const tab = await createSheetTab(device.name, true, sheet);
   await env.DB.prepare("UPDATE bridge_devices SET sheet_json = ? WHERE id = ?").bind(JSON.stringify(tab), device.id).run();
   device.sheet_json = JSON.stringify(tab);
@@ -750,13 +780,12 @@ export async function deviceFiles(device: BridgeDevice, opts: { q?: unknown; bef
   const limit = Math.max(1, Math.min(100, Number(opts.limit) || 50));
   const before = Number(opts.before) > 0 ? Number(opts.before) : Number.MAX_SAFE_INTEGER;
   const q = String(opts.q ?? "").trim().slice(0, 100);
-  const like = q ? `%${q.replace(/[\\%_]/g, (c) => "\\" + c)}%` : null;
-  const where = `device_id = ?1 AND (?2 IS NULL OR name LIKE ?2 ESCAPE '\\')`;
+  const where = `device_id = ?1 AND (?2 = '' OR ${contains("name", "?2")})`;
   const rows = await env.DB.prepare(
     `SELECT fingerprint, name, file_day, status, error, words, duration, source, score_overall, created_at FROM bridge_files
      WHERE ${where} AND created_at < ?3 ORDER BY created_at DESC LIMIT ?4`,
-  ).bind(device.id, like, before, limit + 1).all<any>();
-  const count = await env.DB.prepare(`SELECT COUNT(*) AS n FROM bridge_files WHERE ${where}`).bind(device.id, like).first<{ n: number }>();
+  ).bind(device.id, q, before, limit + 1).all<any>();
+  const count = await env.DB.prepare(`SELECT COUNT(*) AS n FROM bridge_files WHERE ${where}`).bind(device.id, q).first<{ n: number }>();
   const list = rows.results.slice(0, limit).map((r) => ({
     fingerprint: r.fingerprint, name: r.name, day: r.file_day, status: r.status, error: r.error || null, words: r.words || 0,
     duration: r.duration ?? null, source: r.source || null, score: r.score_overall ?? null, createdAt: r.created_at,

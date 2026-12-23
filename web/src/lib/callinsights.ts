@@ -9,6 +9,7 @@
 import { env } from "cloudflare:workers";
 import type { Range } from "./analytics";
 import { dayOf } from "./autodrive";
+import { contains } from "./http";
 import { speakerTranscript } from "./segments";
 import { agentName } from "./smartcomm";
 
@@ -246,9 +247,8 @@ export async function callList(workspaceId: string, range: Range, filter: Filter
   }
   const q = String(filter.q || "").trim().slice(0, 80);
   if (q) {
-    sql += " AND (customer_mobile LIKE ? OR customer_name LIKE ? OR summary LIKE ? OR customer_need LIKE ? OR services_json LIKE ? OR agent_email LIKE ?)";
-    const like = `%${q.replace(/[%_]/g, "")}%`;
-    values.push(like, like, like, like, like, like);
+    sql += ` AND (${["customer_mobile", "customer_name", "summary", "customer_need", "services_json", "agent_email"].map((c) => contains(c)).join(" OR ")})`;
+    values.push(q, q, q, q, q, q);
   }
   if (filter.before) {
     sql += " AND called_ms < ?";

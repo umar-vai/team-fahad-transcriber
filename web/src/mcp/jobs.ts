@@ -10,6 +10,7 @@ import type { Mode } from "../lib/gemini";
 import { HttpError } from "../lib/http";
 import { linkSource } from "../lib/link-source";
 import { youtubeId } from "../lib/media";
+import { requireMinutes } from "../lib/plans";
 import { publicMediaLink } from "../lib/public-media";
 import { NO_SHEET } from "../lib/workspaces";
 import { MAX_VIDEO_SECONDS, startYoutubeJob } from "../lib/youtubejob";
@@ -55,6 +56,7 @@ async function once(user: User, kind: JobRow["kind"], key: string, again: boolea
   }
   const today = await env.DB.prepare("SELECT COUNT(*) AS n FROM mcp_jobs WHERE user_id = ? AND created_at > ?").bind(user.id, now - 86400_000).first<{ n: number }>();
   if ((today?.n || 0) >= MAX_JOBS_PER_DAY) throw new HttpError(429, `The daily limit of ${MAX_JOBS_PER_DAY} jobs from AI assistants is reached. Try again tomorrow, or use the website.`);
+  await requireMinutes(user.id);
   const id = await start();
   await env.DB.prepare("INSERT INTO mcp_jobs (id, user_id, kind, request_key, created_at) VALUES (?, ?, ?, ?, ?)").bind(id, user.id, kind, key, now).run();
   const job = await viewJob(user, { id, kind });

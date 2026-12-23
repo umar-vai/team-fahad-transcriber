@@ -1,6 +1,7 @@
 /** Automation page: one team's Bridge PCs, Google Drive automation and transcripts. */
 import { icon } from "../lib/icons";
 import { barChart, dayLabel, initTooltips, meter, scoreCell } from "./charts";
+import { initBulkBar } from "./bulk";
 import { initCalls, loadCalls } from "./calls";
 import { count, scrollMode } from "./format";
 
@@ -67,6 +68,7 @@ function showTab(name: string) {
   if (name === "drive") loadDrive();
   if (name === "transcripts") loadTranscripts(true);
   if (name === "calls") loadCalls();
+  if (name === "people") loadPeople();
 }
 
 // ---------- Bridge PCs ----------
@@ -187,7 +189,7 @@ function renderTeam(data: any) {
           <td class="r num"><b>${d.totals.done ? d.rankScore : "-"}</b></td></tr>`;
       }).join("")}</tbody></table>`
     : `<div style="padding:8px">${empty("monitor", "No computer yet", boot.team.canManage
-        ? "Set a company code below. Then open the Bridge app on each PC, choose Join my company and type the code."
+        ? "Make a join code below. Then open the Bridge app on each PC, choose Join a team and paste the code."
         : "A manager of this team can connect computers.")}</div>`;
 }
 
@@ -669,32 +671,95 @@ function initDrive() {
 
 const SOURCE_ICON: Record<string, string> = { drive: "cloud", bridge: "monitor", smartcomm: "phone" };
 let txQuery = "";
-let txBefore = 0;
+let txSource = "";
+let txBefore = "";
+/** Counts the searches, so a slow old answer never replaces a newer one. */
+let txRun = 0;
+let txBulk: { refresh: () => void } | null = null;
 
 async function loadTranscripts(reset: boolean) {
   const list = $("tx-list");
+  const more = $<HTMLButtonElement>("tx-more");
+  const run = reset ? ++txRun : txRun;
+  more.disabled = true;
   if (reset) {
-    txBefore = 0;
+    txBefore = "";
     list.innerHTML = `<p class="muted" style="padding:20px">Loading…</p>`;
   }
   try {
-    const data = await call(`/api/auto/transcripts?q=${encodeURIComponent(txQuery)}${txBefore ? `&before=${txBefore}` : ""}`);
+    const data = await call(`/api/auto/transcripts?q=${encodeURIComponent(txQuery)}&source=${txSource}${txBefore ? `&before=${encodeURIComponent(txBefore)}` : ""}`);
+    if (run !== txRun) return;
     const items: any[] = data.items || [];
-    const html = items.map((t) => `<a class="list-item" href="/history/${esc(t.id)}">
+    const html = items.map((t) => `<div class="pick-row"><label class="pick"><input type="checkbox" data-pick value="${esc(t.id)}" data-name="${esc(t.title)}" /><span class="sr-only">Select ${esc(t.title)}</span></label><a class="list-item" href="/history/${esc(t.id)}">
         <span class="li-icon">${icon(SOURCE_ICON[t.source_type] || "file")}</span>
         <span class="li-main"><span class="li-title">${esc(t.title)}</span><span class="li-sub">${esc(t.source_ref || "")}</span></span>
         <span class="li-meta"><span class="chip">${t.source_type === "bridge" ? "Bridge PC" : t.source_type === "drive" ? "Drive" : t.source_type === "smartcomm" ? "Call" : esc(t.source_type)}</span><span>${esc(when(t.created_at))}</span></span>
-      </a>`).join("");
-    if (reset) list.innerHTML = html || empty("text", txQuery ? "Nothing matches" : "No team transcripts yet", txQuery ? "Try other words." : "Transcripts from this team's PCs and Drive accounts show up here.");
+      </a></div>`).join("");
+    const filtered = txQuery || txSource;
+    if (reset) list.innerHTML = html || empty("text", filtered ? "Nothing matches" : "No team transcripts yet", filtered ? "Try other words." : "Transcripts from this team's PCs and Drive accounts show up here.");
     else list.insertAdjacentHTML("beforeend", html);
-    if (items.length) txBefore = items[items.length - 1].created_at;
-    $("tx-more").classList.toggle("hidden", !data.more);
+    txBefore = data.next || "";
+    more.classList.toggle("hidden", !data.next);
+  } catch (error) {
+    if (run !== txRun) return;
+    if (!reset) toast((error as Error).message, "error");
+    else list.innerHTML = `<p class="notice error" style="margin:16px">${esc((error as Error).message)}</p>`;
+  }
+  more.disabled = false;
+  txBulk?.refresh();
+}
+
+// ---------- People ----------
+
+async function loadPeople() {
+  const list = $("people-list");
+  try {
+    const { members, me } = await call("/api/auto/members");
+    list.innerHTML = members.map((m: any) => `
+      <div class="member">
+        <span class="avatar">${m.picture ? `<img src="${esc(m.picture)}" alt="" referrerpolicy="no-referrer" />` : esc((m.name || m.email)[0])}</span>
+        <span class="m-main"><strong>${esc(m.name || m.email)}${m.email === me ? " (you)" : ""}</strong><span>${esc(m.email)} · ${m.lastLoginAt ? `last signed in ${esc(when(m.lastLoginAt))}` : "has not signed in yet"}</span></span>
+        <span class="badge ${m.role === "manager" ? "accent" : ""}">${m.role === "manager" ? "Manager" : "Viewer"}</span>
+        ${m.role === "viewer" ? `<button class="btn quiet small icon-only" type="button" data-remove="${esc(m.email)}" aria-label="Remove ${esc(m.email)}">${icon("x")}</button>` : ""}
+      </div>`).join("") || empty("users", "Nobody here yet", "Add the people who should see this team's dashboards and transcripts.");
   } catch (error) {
     list.innerHTML = `<p class="notice error" style="margin:16px">${esc((error as Error).message)}</p>`;
   }
 }
 
+function initPeople() {
+  $("people-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = event.target as HTMLFormElement;
+    try {
+      const { added } = await call("/api/auto/members", "POST", Object.fromEntries(new FormData(form)));
+      form.reset();
+      toast(added ? `${added} ${added === 1 ? "person" : "people"} added. They sign in with that Google account.` : "They were already in this team.");
+      await loadPeople();
+    } catch (error) {
+      toast((error as Error).message, "error");
+    }
+  });
+  $("people-list").addEventListener("click", async (event) => {
+    const email = (event.target as HTMLElement).closest<HTMLElement>("[data-remove]")?.dataset.remove;
+    if (!email || !confirm(`Remove ${email} from ${boot.team.name}?`)) return;
+    try {
+      await call(`/api/auto/members?email=${encodeURIComponent(email)}`, "DELETE");
+      toast(`${email} was removed.`);
+      await loadPeople();
+    } catch (error) {
+      toast((error as Error).message, "error");
+    }
+  });
+}
+
 function initTranscripts() {
+  txBulk = initBulkBar($("tx-list"), $("tx-bulk"), { zipName: () => `${boot.team.name} transcripts` });
+  const pick = $("tx-search").querySelector("select")!;
+  pick.addEventListener("change", () => {
+    txSource = pick.value;
+    loadTranscripts(true);
+  });
   let timer = 0;
   const form = $<HTMLFormElement>("tx-search");
   const input = form.querySelector("input")!;
@@ -729,6 +794,7 @@ export function initAuto(): void {
   initBridge();
   initDrive();
   initTranscripts();
+  initPeople();
   initCalls(boot.team, call);
   showTab(boot.tab);
 }

@@ -29,5 +29,9 @@ export const onRequest = defineMiddleware(async (context, next) => {
   const response = await next();
   response.headers.set("X-Content-Type-Options", "nosniff");
   response.headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
+  // No other site may show these pages in a frame, and browsers always use HTTPS from now on.
+  response.headers.set("X-Frame-Options", "DENY");
+  response.headers.set("Permissions-Policy", "camera=(), geolocation=()");
+  if (url.protocol === "https:") response.headers.set("Strict-Transport-Security", "max-age=31536000");
   return response;
 });

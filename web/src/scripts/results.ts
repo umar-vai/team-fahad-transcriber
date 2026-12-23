@@ -1,7 +1,7 @@
 import {
   answerIn, count,
   clock, download, makeDocx, makeZip, safeName, speakerTranscript, toSrt, toVtt,
-  type Result,
+  estimateSegments, type Result, type Segment,
 } from "./format";
 
 const MODE_LABELS: Record<string, string> = {
@@ -19,6 +19,7 @@ const AI_LABELS: Record<string, string> = {
 };
 
 let current: Result | null = null;
+let editing: "text" | "subs" | null = null;
 const $ = (id: string): any => document.getElementById(id);
 
 function escapeHtml(value: string): string {
@@ -45,7 +46,14 @@ function renderTranscript(query = ""): void {
     return;
   }
   const pattern = new RegExp(query.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi");
-  view.innerHTML = escapeHtml(text).replace(pattern, (m) => `<mark>${m}</mark>`);
+  // Escape the parts around each match, so a search for "amp" never lands inside "&amp;".
+  let html = "";
+  let from = 0;
+  for (const match of text.matchAll(pattern)) {
+    html += `${escapeHtml(text.slice(from, match.index))}<mark>${escapeHtml(match[0])}</mark>`;
+    from = match.index + match[0].length;
+  }
+  view.innerHTML = html + escapeHtml(text.slice(from));
 }
 
 function renderSegments(): void {
@@ -58,10 +66,107 @@ function renderSegments(): void {
           (s) =>
             `<div class="segment"><time>${clock(s.start)}</time><div>${
               s.speaker ? `<span class="${speakerClass(s.speaker, order)}">${escapeHtml(s.speaker)}</span>` : ""
-            }${escapeHtml(s.text)}</div></div>`,
+            }<span data-line${editing === "subs" ? ' contenteditable="plaintext-only" role="textbox" aria-label="Subtitle line"' : ""}>${escapeHtml(s.text)}</span></div></div>`,
         )
         .join("")
     : `<p class="muted">No subtitle lines.</p>`;
+}
+
+// ---------- Editing ----------
+
+const canEdit = () => Boolean(current && current.canEdit !== false && current.transcript.trim() && current.meaningState !== "loading");
+
+function setEditing(mode: typeof editing): void {
+  editing = mode;
+  $("transcript-view").classList.toggle("hidden", mode === "text");
+  $("find-box").classList.toggle("hidden", mode === "text");
+  $("edit-text-box").classList.toggle("hidden", mode !== "text");
+  $("edit-text").classList.toggle("hidden", mode !== null || !canEdit());
+  $("edit-subs").classList.toggle("hidden", mode !== null || !canEdit() || !current?.segments.length || current.estimatedTimes);
+  $("edit-subs-box").classList.toggle("hidden", mode !== "subs");
+  if (!current) return;
+  if (mode === "text") {
+    const box = $("edit-text-input") as HTMLTextAreaElement;
+    box.value = current.transcript;
+    box.focus({ preventScroll: true });
+    box.setSelectionRange(0, 0);
+    box.scrollTop = 0;
+  }
+  renderSegments();
+  if (mode === "subs") {
+    const speakers = [...new Set(current.segments.map((s) => s.speaker).filter(Boolean))] as string[];
+    $("edit-speakers").innerHTML = speakers
+      .map((name) => `<label>${escapeHtml(name)}<input type="text" maxlength="80" data-speaker="${escapeHtml(name)}" value="${escapeHtml(name)}" /></label>`)
+      .join("");
+  }
+}
+
+/** Store a change in History and on screen. A result that is not saved yet only changes on screen. */
+async function applyEdit(button: HTMLButtonElement, change: { transcript: string; segments?: Segment[] }): Promise<void> {
+  if (!current) return;
+  const result = current;
+  button.disabled = true;
+  try {
+    if (result.historyId) {
+      const response = await fetch(`/api/history/${result.historyId}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(change),
+      });
+      const payload = (await response.json().catch(() => ({}))) as any;
+      if (!response.ok) throw new Error(payload.error || "Could not save your changes.");
+    }
+    Object.assign(result, change);
+    editing = null;
+    if (current === result) showResult(result);
+    (window as any).toast?.("Changes saved");
+  } catch (error) {
+    // The text stays in the box, so nothing typed is lost.
+    (window as any).toast?.(error instanceof Error && error.message !== "Failed to fetch" ? error.message : "Could not save. Check your internet connection and press Save again.", "error");
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function saveText(button: HTMLButtonElement): void {
+  if (!current) return;
+  const transcript = ($("edit-text-input") as HTMLTextAreaElement).value.trim();
+  if (!transcript) return (window as any).toast?.("The transcript cannot be empty. Use Delete to remove it.", "error");
+  if (transcript === current.transcript) return setEditing(null);
+  // Times that were only estimated from the text follow the new text. Real subtitle times stay as they are.
+  const estimate = current.estimatedTimes && current.segments.length && current.duration;
+  void applyEdit(button, { transcript, ...(estimate ? { segments: estimateSegments(transcript, current.duration!) } : {}) });
+}
+
+function saveSubtitles(button: HTMLButtonElement): void {
+  if (!current) return;
+  const names = new Map(Array.from(document.querySelectorAll<HTMLInputElement>("#edit-speakers [data-speaker]")).map((i) => [i.dataset.speaker!, i.value.trim() || i.dataset.speaker!]));
+  let transcript = current.transcript;
+  let cursor = 0;
+  const segments: Segment[] = [];
+  const lines = document.querySelectorAll<HTMLElement>("#segments-view [data-line]");
+  current.segments.forEach((segment, i) => {
+    const text = (lines[i]?.textContent ?? segment.text).replace(/\s+/g, " ").trim();
+    // Carry the correction over to the plain transcript, where the same words stand.
+    const at = transcript.indexOf(segment.text, cursor);
+    if (at >= 0) {
+      if (text !== segment.text) transcript = transcript.slice(0, at) + text + transcript.slice(at + segment.text.length);
+      cursor = at + text.length;
+    }
+    if (text) segments.push({ ...segment, text, speaker: segment.speaker ? names.get(segment.speaker) || segment.speaker : segment.speaker });
+  });
+  if (!segments.length) return (window as any).toast?.("At least one line must stay.", "error");
+  void applyEdit(button, { transcript: transcript.trim() || segments.map((s) => s.text).join("\n"), segments });
+}
+
+async function saveAgain(button: HTMLButtonElement): Promise<void> {
+  const result = current;
+  if (!result?.save) return;
+  button.disabled = true;
+  await result.save();
+  button.disabled = false;
+  if (!result.saveError) (window as any).toast?.("Saved in History");
+  if (current === result) showResult(result);
 }
 
 async function copyFrom(button: HTMLElement, text: string): Promise<void> {
@@ -94,7 +199,11 @@ function renderAiOutput(): void {
 }
 
 export function showResult(result: Result): void {
+  if (editing && current && current !== result && !confirm("Leave without saving your changes to the open transcript?")) return;
   current = result;
+  editing = null;
+  $("save-problem").classList.toggle("hidden", !result.saveError);
+  $("save-problem-text").textContent = result.saveError ? `This transcript is not saved in History yet. ${result.saveError}` : "";
   $("results").classList.remove("hidden");
   $("result-title").textContent = result.title;
   const chips = [MODE_LABELS[result.mode] || result.mode, result.language];
@@ -114,7 +223,7 @@ export function showResult(result: Result): void {
   note.classList.toggle("hidden", !message);
   setHistoryId(result.historyId);
   renderTranscript(($("find") as HTMLInputElement).value);
-  renderSegments();
+  setEditing(null);
   renderAiOutput();
 }
 
@@ -133,8 +242,13 @@ export function setHistoryId(id?: string): void {
   } else link.classList.add("hidden");
 }
 
-function selectTab(name: string): void {
-  document.querySelectorAll<HTMLButtonElement>("#results [data-tab]").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.tab === name)));
+function selectTab(name: string, focus = false): void {
+  document.querySelectorAll<HTMLButtonElement>("#results [data-tab]").forEach((b) => {
+    const on = b.dataset.tab === name;
+    b.setAttribute("aria-selected", String(on));
+    b.tabIndex = on ? 0 : -1;
+    if (on && focus) b.focus();
+  });
   document.querySelectorAll<HTMLElement>("#results [data-panel]").forEach((p) => p.classList.toggle("hidden", p.dataset.panel !== name));
 }
 
@@ -204,6 +318,23 @@ function downloadAs(kind: string): void {
 
 export function initResults(): void {
   document.querySelectorAll<HTMLButtonElement>("#results [data-tab]").forEach((b) => b.addEventListener("click", () => selectTab(b.dataset.tab!)));
+  // Arrow keys move between the tabs, as in every other tab list.
+  document.querySelector("#results [role=tablist]")?.addEventListener("keydown", (event) => {
+    const key = (event as KeyboardEvent).key;
+    if (key !== "ArrowRight" && key !== "ArrowLeft") return;
+    const tabs = Array.from(document.querySelectorAll<HTMLButtonElement>("#results [data-tab]"));
+    const at = tabs.findIndex((t) => t.getAttribute("aria-selected") === "true");
+    selectTab(tabs[(at + (key === "ArrowRight" ? 1 : tabs.length - 1)) % tabs.length].dataset.tab!, true);
+  });
+  $("edit-text").addEventListener("click", () => setEditing("text"));
+  $("edit-subs").addEventListener("click", () => setEditing("subs"));
+  document.querySelectorAll("#results [data-edit-cancel]").forEach((b) => b.addEventListener("click", () => setEditing(null)));
+  $("edit-text-save").addEventListener("click", (e: Event) => saveText(e.currentTarget as HTMLButtonElement));
+  $("edit-subs-save").addEventListener("click", (e: Event) => saveSubtitles(e.currentTarget as HTMLButtonElement));
+  $("save-again").addEventListener("click", (e: Event) => void saveAgain(e.currentTarget as HTMLButtonElement));
+  window.addEventListener("beforeunload", (event) => {
+    if (editing || current?.saveError) event.preventDefault();
+  });
   document.querySelectorAll<HTMLButtonElement>("#results [data-ai]").forEach((b) => b.addEventListener("click", () => runAi(b.dataset.ai!, b)));
   document.querySelectorAll<HTMLButtonElement>("#results [data-dl]").forEach((b) => b.addEventListener("click", () => downloadAs(b.dataset.dl!)));
   $("find").addEventListener("input", (e: Event) => renderTranscript((e.target as HTMLInputElement).value));

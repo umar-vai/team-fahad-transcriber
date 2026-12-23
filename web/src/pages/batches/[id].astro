@@ -23,7 +23,7 @@ if (!user) return Astro.redirect(`/login?next=/batches/${encodeURIComponent(id)}
       </div>
     </div>
 
-    <section class="card stack">
+    <section class="card stack" id="b-progress">
       <div class="batch-stats">
         <div class="stat good"><span>Done</span><strong id="s-done">0</strong></div>
         <div class="stat"><span>Left</span><strong id="s-left">0</strong></div>

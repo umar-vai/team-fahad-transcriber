@@ -2,6 +2,7 @@
 import { env } from "cloudflare:workers";
 import type { AstroCookies } from "astro";
 import { DRIVE_READONLY_SCOPE, saveConnection } from "./autodrive";
+import { safeNext } from "./http";
 import { accessTo } from "./workspaces";
 
 export const SESSION_COOKIE = "tf_session";
@@ -37,7 +38,7 @@ function redirectUri(origin: string): string {
 /** Build the Google consent URL and remember the state in a short-lived cookie. */
 export function googleLoginUrl(origin: string, cookies: AstroCookies, returnTo: string): string {
   const state = randomToken(24);
-  const safeReturn = returnTo.startsWith("/") && !returnTo.startsWith("//") ? returnTo : "/";
+  const safeReturn = safeNext(returnTo);
   cookies.set(STATE_COOKIE, `${state}|${safeReturn}`, {
     httpOnly: true, secure: true, sameSite: "lax", path: "/", maxAge: 600,
   });
@@ -112,7 +113,7 @@ export async function completeGoogleLogin(url: URL, cookies: AstroCookies): Prom
   }
 
   await startSession(userId, cookies);
-  return returnTo || "/";
+  return safeNext(returnTo);
 }
 
 /** Start a login session for this user and set the cookie. */

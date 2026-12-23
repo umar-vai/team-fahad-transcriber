@@ -140,6 +140,18 @@ export function notionAllowed(workspace: Pick<Workspace, "is_default"> | null): 
   return Boolean(workspace?.is_default);
 }
 
+/**
+ * May this person's own folder jobs also write to the shared Notion page and spreadsheet? Only admins and members of
+ * the original team. Everyone else's transcripts stay in their own History.
+ */
+export async function mayUseSharedExports(user: User): Promise<boolean> {
+  if (isAdmin(user)) return true;
+  const row = await env.DB.prepare("SELECT 1 AS x FROM workspace_members m JOIN workspaces w ON w.id = m.workspace_id WHERE w.is_default = 1 AND m.email = ? LIMIT 1")
+    .bind(user.email.toLowerCase())
+    .first();
+  return Boolean(row);
+}
+
 export function slugId(name: string): string {
   const base = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 30) || "team";
   return `${base}-${crypto.randomUUID().slice(0, 6)}`;

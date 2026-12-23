@@ -2,6 +2,7 @@
 import { env } from "cloudflare:workers";
 import type { Mode } from "./gemini";
 import { youtubeInfo } from "./media";
+import { requireMinutes } from "./plans";
 
 /** Clip length for YouTube links, same as the browser's audio pieces. */
 const CLIP_SECONDS = 300;
@@ -31,6 +32,7 @@ export async function startYoutubeJob(options: YoutubeJobOptions): Promise<{ id:
     if (options.needDuration) return null;
     console.warn(`YouTube ${videoId}: length unknown, sending the whole video as one part.`);
   }
+  await requireMinutes(userId, info.duration);
   const ranges: { start?: number; end?: number }[] = [];
   if (info.duration && info.duration > CLIP_SECONDS * 1.5) {
     for (let start = 0; start < info.duration; start += CLIP_SECONDS) ranges.push({ start, end: Math.min(info.duration, start + CLIP_SECONDS) });

@@ -22,7 +22,9 @@ const cards = plans.map((plan) => {
     monthly: formatPrice(plan.price_monthly, plan.currency),
     yearly: formatPrice(yearlyPerMonth, plan.currency),
     yearlyNote: plan.price_yearly ? formatPrice(plan.price_yearly, plan.currency) + " billed yearly" : "Billed monthly",
-    href: custom ? "/about#contact" : signedIn ? "/" : "/login?next=/",
+    // A paid plan is asked for on My plan, also right after signing in.
+    href: free ? (signedIn ? "/" : "/login?next=/") : signedIn ? `/account?plan=${plan.id}#upgrade` : `/login?next=${encodeURIComponent(`/account?plan=${plan.id}#upgrade`)}`,
+    yearHref: plan.price_yearly && !free ? (signedIn ? `/account?plan=${plan.id}&period=year#upgrade` : `/login?next=${encodeURIComponent(`/account?plan=${plan.id}&period=year#upgrade`)}`) : null,
     cta: plan.cta_label || (custom ? "Contact us" : "Get started"),
   };
 });
@@ -60,18 +62,19 @@ const cards = plans.map((plan) => {
           <ul class="price-features">
             {featureList(c.plan).map((f) => <li><Icon name="check" size="sm" />{f}</li>)}
           </ul>
-          <a class:list={["btn block", { ghost: !c.plan.highlighted }]} href={c.href}>{c.cta}</a>
+          <a class:list={["btn block", { ghost: !c.plan.highlighted }]} href={c.href} data-month-href={c.href} data-year-href={c.yearHref || c.href}>{c.cta}</a>
         </article>
       ))}
     </div>
   )}
-  <p class="price-foot">Prices include all languages and output styles. After you sign up, our team turns on your plan and shares the payment details with you.</p>
+  <p class="price-foot">Prices include all languages and output styles. Sign in and send a request for your plan: we contact you about the payment and turn it on.</p>
 </div>
 <script is:inline>
   document.querySelectorAll(".pricing").forEach(function (box) {
     box.querySelectorAll("[data-period-btn]").forEach(function (btn) {
       btn.addEventListener("click", function () {
         box.dataset.period = btn.dataset.periodBtn;
+        box.querySelectorAll("[data-year-href]").forEach(function (a) { a.href = btn.dataset.periodBtn === "year" ? a.dataset.yearHref : a.dataset.monthHref; });
         box.querySelectorAll("[data-period-btn]").forEach(function (b) { b.setAttribute("aria-pressed", String(b === btn)); });
       });
     });

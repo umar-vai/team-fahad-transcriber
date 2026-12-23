@@ -17,6 +17,7 @@ import { LANGUAGES, TranscriptionQualityError, UserFacingError, transcribe, type
 import { inferBanglaLanguage } from "../lib/transcription-quality";
 import { clock, mergePieces, speakerTranscript, type PieceResult, type Segment } from "../lib/segments";
 import { driveFileUrl } from "../lib/drive";
+import { limitProblem } from "../lib/plans";
 import { writeBatchDashboard } from "../lib/batchdash";
 import { UnsupportedAudioError, type AudioInfo } from "../lib/audiosplit";
 import { fileSource, probeFile, readPart } from "../lib/filesource";
@@ -79,6 +80,8 @@ export interface BatchItem {
   error?: string;
   /** The file itself is unusable (no audio, empty or corrupt), so retrying cannot help. */
   permanent?: boolean;
+  /** Failed only because the person's plan had no room for it: "Retry failed" tries it again. */
+  overPlan?: boolean;
   /** How many times the whole file came back with no speech. A silent file is checked twice before it is given up. */
   silentTries?: number;
   /** Format details read from the file header (set when the file is ready). */
@@ -200,7 +203,7 @@ export class BatchRunner extends DurableObject<Env> {
       createdAt: config.createdAt,
       status: state.status,
       finishedAt: state.finishedAt,
-      notion: { configured: notionConfigured(), url: state.notion?.pageUrl || null, error: state.notionError || null },
+      notion: { configured: config.notion !== false && notionConfigured(), url: state.notion?.pageUrl || null, error: state.notionError || null },
       sheet: { configured: sheetsConfigured(config.spreadsheet), url: state.sheet?.url || null, error: state.sheetError || null },
       items: items.map((item) => ({
         index: item.index,
@@ -266,6 +269,7 @@ export class BatchRunner extends DurableObject<Env> {
     const state = await this.state();
     if (!config || !state || config.userId !== userId) return false;
     for (const item of await this.items()) {
+      if (item.overPlan) Object.assign(item, { overPlan: undefined, permanent: undefined });
       if (item.status === "failed" && !item.permanent) {
         if (item.notionPageId || item.sheetDone) {
           item.replaceFailed = { notionPageId: item.notionPageId, sheetRow: item.sheetDone };
@@ -375,6 +379,14 @@ export class BatchRunner extends DurableObject<Env> {
     const config = (await this.config())!;
     try {
       const { audio, parts } = await probeFile(await this.source(config, item));
+      // A person's own folder counts towards their plan. (Team jobs do not.)
+      const limited = config.computerId ? null : await limitProblem(config.userId, audio.duration);
+      if (limited) {
+        item.overPlan = true;
+        item.permanent = true;
+        await this.fail(item, limited);
+        return 0;
+      }
       item.audio = audio;
       item.parts = parts.map((p) => ({ index: p.index, offset: p.offset, duration: p.duration, start: p.start, end: p.end }));
       item.duration = Math.round(audio.duration);

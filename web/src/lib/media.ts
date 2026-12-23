@@ -1,20 +1,4 @@
-/**
- * The paid media container was removed to stop its cost, so link downloads and large
- * uploads are off. Google Drive folders of MP3/WAV files are handled by the batch runner
- * without any container. These helpers stay so the old API routes answer with a clear message.
- */
-import { HttpError } from "./http";
-
-const JOB_ID = /^[A-Za-z0-9-]{16,64}$/;
-
-export function checkJobId(job: string | null): string {
-  if (!job || !JOB_ID.test(job)) throw new HttpError(400, "Invalid job id.");
-  return job;
-}
-
-export function mediaFetch(_job: string, _path: string, _init?: RequestInit): Promise<Response> {
-  throw new HttpError(503, "Link downloads and very large uploads are turned off to avoid hosting costs. Use a Google Drive folder with MP3 or WAV files, or upload short audio pieces.");
-}
+/** YouTube links: the video id, and the title and length of a public video. */
 
 export function youtubeId(raw: string): string | null {
   try {
