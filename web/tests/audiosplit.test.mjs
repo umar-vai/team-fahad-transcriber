@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { MP3_SLACK, buildPart, findMp3Frame, mp3Header, planParts, probeAudio, wavFile, UnsupportedAudioError } from "../src/lib/audiosplit.ts";
+import { MP3_SLACK, PROBE_BYTES, buildPart, findMp3Frame, mp3Header, planParts, probeAudio, probeAudioWith, wavFile, UnsupportedAudioError } from "../src/lib/audiosplit.ts";
 
 /** A minimal PCM WAV: 16 bit mono at `rate`, `seconds` long, sample values counting up. */
 function makeWav(rate, seconds, extraChunk = false) {
@@ -155,4 +155,52 @@ test("a FLAC file is read from its stream info and sent whole", async () => {
   assert.equal(built.mimeType, "audio/flac");
   assert.equal(built.data.length, 4096);
   assert.throws(() => probeAudio(bytes, 50 * 1024 * 1024), /FLAC/);
+});
+
+/** An ID3v2.3 tag of `size` body bytes (a cover picture makes it big). */
+function id3Tag(size) {
+  const tag = new Uint8Array(10 + size);
+  tag.set([73, 68, 51, 3, 0, 0, (size >> 21) & 0x7f, (size >> 14) & 0x7f, (size >> 7) & 0x7f, size & 0x7f], 0);
+  // Picture bytes full of 0xFF that look a little like frame headers.
+  for (let i = 10; i < tag.length; i += 3) tag[i] = 0xff;
+  return tag;
+}
+
+function join(...parts) {
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let at = 0;
+  for (const p of parts) (out.set(p, at), (at += p.length));
+  return out;
+}
+
+const reader = (file) => async (start, end) => file.subarray(start, end);
+
+test("an MP3 whose ID3 tag (cover picture) is bigger than the first read is still read", async () => {
+  const frames = makeMp3(400, false);
+  const file = join(id3Tag(300_000), frames);
+  const head = file.subarray(0, PROBE_BYTES);
+  const info = await probeAudioWith(head, file.length, reader(file));
+  assert.equal(info.kind, "mp3");
+  assert.equal(info.dataStart, 10 + 300_000);
+  assert.ok(Math.abs(info.duration - (400 * 1152) / 44100) < 0.1);
+  // The first part starts at a real frame and does not carry the picture.
+  const [first] = planParts(info);
+  const piece = buildPart(info, first, file.subarray(first.start, first.end + MP3_SLACK), planParts(info).length === 1);
+  assert.equal(piece.data[0], 0xff);
+  assert.equal(piece.data[1], 0xfb);
+});
+
+test("two ID3 tags one after another, and padding after the tag, are skipped", async () => {
+  const frames = makeMp3(50, false);
+  const file = join(id3Tag(1000), id3Tag(150_000), new Uint8Array(200_000), frames);
+  const info = await probeAudioWith(file.subarray(0, PROBE_BYTES), file.length, reader(file));
+  assert.equal(info.kind, "mp3");
+  assert.equal(info.dataStart, 1010 + 150_010 + 200_000);
+});
+
+test("probeAudio alone still says a big tag is not readable, and probeAudioWith gives up on non-audio", async () => {
+  const file = join(id3Tag(300_000), makeMp3(10, false));
+  assert.throws(() => probeAudio(file.subarray(0, PROBE_BYTES), file.length));
+  const junk = new Uint8Array(2_000_000).fill(7);
+  await assert.rejects(probeAudioWith(junk.subarray(0, PROBE_BYTES), junk.length, reader(junk)), UnsupportedAudioError);
 });

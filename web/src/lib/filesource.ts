@@ -3,7 +3,7 @@
  * Shared by the link jobs and the folder batches, so both understand the same formats.
  */
 import { driveAccessToken } from "./autodrive";
-import { MP3_SLACK, PROBE_BYTES, UnsupportedAudioError, buildPart, planParts, probeAudio, type AudioInfo, type PartPlan } from "./audiosplit";
+import { MP3_SLACK, PROBE_BYTES, UnsupportedAudioError, buildPart, planParts, probeAudioWith, type AudioInfo, type PartPlan } from "./audiosplit";
 import { driveOpen, driveRange, openRange, readRange, type DriveBytes, type OpenedRange } from "./drivefetch";
 import { cachedTrack, isMp4, probeMp4, readMp4Part } from "./mp4audio";
 import { HttpError } from "./http";
@@ -78,7 +78,7 @@ export async function probeFile(source: FileSource): Promise<{ audio: AudioInfo;
   const head = await source.range(0, PROBE_BYTES);
   if (!head.bytes.length) throw new UnsupportedAudioError("This file is empty.");
   if (isMp4(head.bytes)) return probeMp4(head.bytes, head.total ?? Infinity, async (start, end) => (await source.range(start, end)).bytes);
-  const audio = probeAudio(head.bytes, head.total ?? head.bytes.length);
+  const audio = await probeAudioWith(head.bytes, head.total ?? head.bytes.length, async (start, end) => (await source.range(start, end)).bytes);
   return { audio, parts: planParts(audio) };
 }
 

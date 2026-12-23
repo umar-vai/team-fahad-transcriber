@@ -32,17 +32,26 @@ const FOLDER_MIME = "application/vnd.google-apps.folder";
 const MAX_FILES = 5000;
 const MAX_DEPTH = 4;
 
+/**
+ * The folder id of a Google Drive folder link. The link may sit inside other pasted text
+ * ("ijtima audio: https://drive.google.com/..."), lack https://, or have extra parts (u/0, ?usp=sharing).
+ */
 export function driveFolderId(raw: string): string | null {
+  const found = String(raw || "").match(/(?:https?:\/\/)?(?:[\w-]+\.)*drive\.google\.com\/[^\s<>"'`]*/i);
+  if (!found) return null;
+  let link = found[0].replace(/[).,;:!?\]]+$/, "");
+  if (!/^https?:\/\//i.test(link)) link = `https://${link}`;
   let url: URL;
   try {
-    url = new URL(raw.trim());
+    url = new URL(link);
   } catch {
     return null;
   }
-  if (!/(^|\.)drive\.google\.com$/.test(url.hostname)) return null;
+  if (!/(^|\.)drive\.google\.com$/i.test(url.hostname)) return null;
   const match = url.pathname.match(/\/folders\/([\w-]{10,})/);
   if (match) return match[1];
-  if (/\/(open|embeddedfolderview|folderview)$/.test(url.pathname)) return url.searchParams.get("id");
+  const id = url.searchParams.get("id");
+  if (/\/(open|embeddedfolderview|folderview)\/?$/.test(url.pathname) && id && /^[\w-]{10,}$/.test(id)) return id;
   return null;
 }
 
