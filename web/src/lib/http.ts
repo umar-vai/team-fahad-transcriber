@@ -20,6 +20,24 @@ export class HttpError extends Error {
   }
 }
 
+/** Where to go after signing in: a page of this site, never another one ("//evil.com", "/\\evil.com"). */
+export function safeNext(raw: string | null | undefined): string {
+  const next = String(raw || "/");
+  if (!next.startsWith("/")) return "/";
+  try {
+    const url = new URL(next, "https://site.invalid");
+    return url.origin === "https://site.invalid" ? url.pathname + url.search + url.hash : "/";
+  } catch {
+    return "/";
+  }
+}
+
+/**
+ * SQL for "column contains this text" (any case for English letters). Not LIKE: D1 refuses LIKE patterns over
+ * 50 bytes, which is only about 16 Bangla letters, so longer searches failed with a server error.
+ */
+export const contains = (column: string, param = "?"): string => `INSTR(LOWER(${column}), LOWER(${param})) > 0`;
+
 /** Wrap an API handler so errors become clear JSON messages. */
 export function handler(fn: (context: APIContext) => Promise<Response>) {
   return async (context: APIContext) => {

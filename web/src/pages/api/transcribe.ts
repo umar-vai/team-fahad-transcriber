@@ -1,7 +1,8 @@
 import type { APIRoute } from "astro";
 import { LANGUAGES, MODES, SHAYARI_PARTS, transcribe, transcribeShayari, type AudioInput, type Mode, type ShayariPart } from "../../lib/gemini";
 import { handler, HttpError, json, requireUser } from "../../lib/http";
-import { checkJobId, mediaFetch, youtubeId } from "../../lib/media";
+import { youtubeId } from "../../lib/media";
+import { requireMinutes } from "../../lib/plans";
 
 const MAX_INLINE_BYTES = 14 * 1024 * 1024; // Base64 must stay under Gemini's 20 MB request limit.
 
@@ -33,12 +34,13 @@ function run(input: AudioInput, options: ReturnType<typeof readOptions>, clipDur
  *
  * Body options:
  *  - raw audio bytes (Content-Type audio/*), settings in the query string
- *  - JSON {source:"job", job, part, duration} to read a part prepared by the media container
  *  - JSON {source:"youtube", url, start, end} for a public YouTube video clip
  */
 export const POST: APIRoute = handler(async (context) => {
-  requireUser(context);
+  const user = requireUser(context);
   const { request, url } = context;
+  // "total" is the length of the whole recording this piece belongs to.
+  await requireMinutes(user.id, Number(url.searchParams.get("total")) || null);
   const contentType = request.headers.get("content-type") || "";
 
   if (contentType.includes("application/json")) {
@@ -53,16 +55,6 @@ export const POST: APIRoute = handler(async (context) => {
         options,
         start !== undefined && end !== undefined ? end - start : undefined,
       );
-      return json(result);
-    }
-    if (body.source === "job") {
-      const job = checkJobId(String(body.job || ""));
-      const part = Number(body.part);
-      if (!Number.isInteger(part) || part < 0) throw new HttpError(400, "Invalid part.");
-      const audio = await mediaFetch(job, `/part/${part}`);
-      if (!audio.ok) throw new HttpError(404, "This audio part is no longer available. Please start again.");
-      const data = await audio.arrayBuffer();
-      const result = await run({ kind: "inline", mimeType: "audio/mpeg", data }, options, Number(body.duration) || undefined);
       return json(result);
     }
     throw new HttpError(400, "Unknown audio source.");

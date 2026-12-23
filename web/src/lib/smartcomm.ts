@@ -15,7 +15,7 @@
  */
 import { env } from "cloudflare:workers";
 import { DAY_OFFSET_MS, dayOf, dayStart } from "./autodrive";
-import { MP3_SLACK, PROBE_BYTES, UnsupportedAudioError, buildPart, planParts, probeAudio } from "./audiosplit";
+import { MP3_SLACK, PROBE_BYTES, UnsupportedAudioError, buildPart, planParts, probeAudioWith } from "./audiosplit";
 import { readUpTo } from "./drivefetch";
 import { LANGUAGES, TranscriptionQualityError, analyzeCall, transcribe, type CallInsight } from "./gemini";
 import { googleApi } from "./google";
@@ -384,7 +384,7 @@ export async function transcribeRecording(url: string, language: string): Promis
   const whole = head.whole ? head.bytes : null;
   const size = whole ? whole.length : head.total;
   if (!size) throw new Error("The recording server did not say how big the file is.");
-  const info = probeAudio(head.bytes, size);
+  const info = await probeAudioWith(head.bytes, size, async (start, end) => whole ? whole.subarray(start, end) : (await audioRange(url, start, end)).bytes);
   const parts = planParts(info);
   const codes = LANGUAGES[language] || LANGUAGES["Bangla (Bangladesh)"];
   const pieces = await inParallel(parts, PARALLEL_PIECES, async (part) => {

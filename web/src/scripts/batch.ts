@@ -1,5 +1,6 @@
 /** Live progress page for one Google Drive folder batch. */
-import { clock, count, download, makeDocx, makeZip, safeName, speakerTranscript, toSrt, toVtt } from "./format";
+import { zipTranscripts } from "./bulk";
+import { clock, count } from "./format";
 
 interface Item {
   index: number;
@@ -60,7 +61,7 @@ function itemState(item: Item): { text: string; cls: string; fraction: number | 
       return { text: item.detail || "Transcribing", cls: waiting ? "waiting" : "", fraction };
     }
     case "saving":
-      return { text: "Saving to History, Notion and Sheets", cls: "", fraction: 0.97 };
+      return { text: "Saving", cls: "", fraction: 0.97 };
     case "done": {
       const facts = [item.duration ? clock(item.duration) : "", item.words ? count(item.words, "word") : ""].filter(Boolean).join(" · ");
       return { text: `Done${facts ? ` · ${facts}` : ""}${item.exportError ? ` · Export problem: ${item.exportError}` : ""}`, cls: item.exportError ? "waiting" : "done", fraction: null };
@@ -99,8 +100,8 @@ function render(batch: Batch): void {
   if (batch.workspaceId) {
     const back = $("b-back") as HTMLAnchorElement | null;
     if (back) {
-      back.href = `/auto?team=${encodeURIComponent(batch.workspaceId)}`;
-      back.textContent = "← Back to Auto";
+      back.href = `/auto?team=${encodeURIComponent(batch.workspaceId)}&tab=drive`;
+      back.lastChild!.textContent = "Google Drive automation";
     }
   }
   const statusText = running ? "Running" : batch.status === "done" ? "Finished" : "Stopped";
@@ -122,11 +123,9 @@ function render(batch: Batch): void {
   if (batch.sheet.url) links.push(linkHtml("Google Sheet tab", batch.sheet.url));
   $("b-links").innerHTML = links.join("");
   const notes: string[] = [];
-  if (!batch.notion.configured) {
-    if (!batch.workspaceId) notes.push("Notion is not connected yet, so transcripts are only saved to History.");
-  } else if (batch.notion.error) notes.push(`Notion problem: ${batch.notion.error}`);
-  if (!batch.sheet.configured) notes.push("Google Sheets is not connected yet.");
-  else if (batch.sheet.error) notes.push(`Google Sheets problem: ${batch.sheet.error}`);
+  if (!batch.workspaceId && !batch.notion.configured && !batch.sheet.configured) notes.push("Every finished file is saved in your History.");
+  if (batch.notion.configured && batch.notion.error) notes.push(`Notion problem: ${batch.notion.error}`);
+  if (batch.sheet.configured && batch.sheet.error) notes.push(`Google Sheets problem: ${batch.sheet.error}`);
   if (running) notes.push("This runs on the server. You can close this page and come back any time.");
   $("b-note").textContent = notes.join(" ");
 
@@ -135,7 +134,7 @@ function render(batch: Batch): void {
   $("b-stop").classList.toggle("hidden", !running || !manage);
   const canResume = manage && !running && (failed > 0 || batch.status === "cancelled" || items.some((i) => i.exportError));
   $("b-resume").classList.toggle("hidden", !canResume);
-  $("b-resume").textContent = batch.status === "cancelled" ? "Continue" : "Retry failed";
+  $("b-resume").lastChild.textContent = batch.status === "cancelled" ? "Continue" : "Retry failed";
   $("b-zip").classList.toggle("hidden", done === 0);
 }
 
@@ -143,6 +142,13 @@ async function load(id: string): Promise<Batch | null> {
   const response = await fetch(`/api/batches/${id}`);
   if (response.status === 401) {
     location.href = `/login?next=/batches/${id}`;
+    return null;
+  }
+  if (response.status === 404 || response.status === 403) {
+    // Nothing to wait for: say so instead of "Loading…" for ever.
+    $("b-title").textContent = "Folder not found";
+    $("b-progress").classList.add("hidden");
+    showError("This folder job was deleted, or it belongs to someone else.");
     return null;
   }
   const payload = (await response.json().catch(() => ({}))) as any;
@@ -162,32 +168,17 @@ async function action(id: string, name: "cancel" | "resume"): Promise<void> {
 
 async function downloadAll(button: HTMLButtonElement): Promise<void> {
   if (!current) return;
-  const items = current.items.filter((i) => i.status === "done" && i.historyId);
-  const files: Record<string, string | Uint8Array> = {};
-  const used = new Set<string>();
+  const items = current.items
+    .filter((i) => i.status === "done" && i.historyId)
+    .map((i) => ({ id: i.historyId!, name: `${String(i.index).padStart(2, "0")}_${i.title}` }));
+  const label = button.innerHTML;
   button.disabled = true;
   try {
-    for (const [n, item] of items.entries()) {
-      button.textContent = `Preparing ${n + 1} of ${items.length}…`;
-      const response = await fetch(`/api/history/${item.historyId}`);
-      if (!response.ok) continue;
-      const row: any = await response.json();
-      const segments = JSON.parse(row.segments_json || "[]");
-      let base = `${String(item.index).padStart(2, "0")}_${safeName(item.title)}`;
-      for (let k = 2; used.has(base); k++) base = `${base}_${k}`;
-      used.add(base);
-      const timed = current.mode === "detailed" && segments.length;
-      files[`${base}.txt`] = timed ? speakerTranscript(segments) : row.transcript;
-      if (timed) {
-        files[`${base}.srt`] = toSrt(segments);
-        files[`${base}.vtt`] = toVtt(segments);
-      }
-      files[`${base}.docx`] = makeDocx(item.title, [["Transcript", timed ? speakerTranscript(segments) : row.transcript]]);
-    }
-    if (Object.keys(files).length) download(`${safeName(current.folderName)}.zip`, makeZip(files), "application/zip");
+    const missing = await zipTranscripts(items, current.folderName, (done) => (button.textContent = `Preparing ${done} of ${items.length}…`));
+    if (missing.length) showError(`${count(missing.length, "file")} could not be put in the ZIP (${missing.slice(0, 3).join(", ")}${missing.length > 3 ? "…" : ""}). Please download again.`);
   } finally {
     button.disabled = false;
-    button.textContent = "Download all (ZIP)";
+    button.innerHTML = label;
   }
 }
 
@@ -212,7 +203,7 @@ export function initBatchPage(): void {
     if (document.visibilityState === "visible" && (!current || current.status === "running")) void refresh();
   });
   $("b-stop").addEventListener("click", async () => {
-    if (!confirm("Stop this folder? Finished videos stay saved. You can continue later.")) return;
+    if (!confirm("Stop this folder? Finished files stay saved. You can continue later.")) return;
     try {
       await action(id, "cancel");
     } catch (error) {

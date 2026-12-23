@@ -1,0 +1,60 @@
+---
+/** An AI assistant asks to use the transcriber for the signed-in person (see mcp/oauth.ts). */
+import Base from "../../layouts/Base.astro";
+import Icon from "../../components/Icon.astro";
+import { allow, deny, readAuthorize } from "../../mcp/oauth";
+
+// Never inside another site's frame: nobody should be tricked into pressing Allow.
+Astro.response.headers.set("Content-Security-Policy", "frame-ancestors 'none'");
+Astro.response.headers.set("X-Frame-Options", "DENY");
+Astro.response.headers.set("Cache-Control", "no-store");
+
+const origin = Astro.url.origin;
+const checked = await readAuthorize(Astro.url.searchParams, origin);
+if ("back" in checked) return Astro.redirect(checked.back, 302);
+const request = "request" in checked ? checked.request : null;
+const user = Astro.locals.user;
+// "|" separates the parts of the sign-in cookie, so it must not appear in the address itself.
+if (request && !user) return Astro.redirect(`/login?next=${encodeURIComponent((Astro.url.pathname + Astro.url.search).replaceAll("|", "%7C"))}`, 302);
+
+if (request && user && Astro.request.method === "POST") {
+  // Astro refuses form posts from other sites (security.checkOrigin), so this press is the person's own.
+  const form = await Astro.request.formData();
+  return Astro.redirect(form.get("answer") === "allow" ? await allow(request, user, origin) : deny(request, origin), 303);
+}
+
+const target = request ? new URL(request.redirectUri) : null;
+const local = target && ["localhost", "127.0.0.1", "[::1]"].includes(target.hostname);
+const place = !target ? "" : local ? "an app on this computer" : target.protocol === "https:" ? target.hostname : `the ${target.protocol.slice(0, -1)} app`;
+if (!request) Astro.response.status = 400;
+---
+<Base title="Connect an AI assistant · TEAMCRIBER" bare>
+  <main style="min-height:100dvh;display:grid;place-items:center;padding:24px 16px">
+    <div class="card stack" style="width:100%;max-width:460px;padding:28px">
+      {request && user ? (
+        <>
+          <div>
+            <h1>Connect {request.clientName}?</h1>
+            <p class="muted" style="margin-top:6px">It will use TEAMCRIBER as <b>{user.email}</b>.</p>
+          </div>
+          <div class="stack tight">
+            <div class="row" style="flex-wrap:nowrap;align-items:flex-start"><Icon name="check" /><span>Transcribe links, files and Drive folders for you</span></div>
+            <div class="row" style="flex-wrap:nowrap;align-items:flex-start"><Icon name="check" /><span>Read your transcripts, and those of your teams</span></div>
+            <div class="row" style="flex-wrap:nowrap;align-items:flex-start"><Icon name="check" /><span>Find and transcribe recordings in the Drive accounts connected to teams you manage</span></div>
+          </div>
+          <p class="notice"><Icon name="info" /><span>After you allow it, you go back to <b>{place}</b>. Only continue if you started this yourself. You can disconnect it any time on the AI assistants page.</span></p>
+          <form method="post" class="row" style="flex-wrap:nowrap">
+            <button class="btn ghost" type="submit" name="answer" value="deny" style="flex:1">Cancel</button>
+            <button class="btn" type="submit" name="answer" value="allow" style="flex:1">Allow</button>
+          </form>
+        </>
+      ) : (
+        <>
+          <h1>This connection did not work</h1>
+          <p class="notice error"><Icon name="alert" /><span>{"problem" in checked ? checked.problem : ""}</span></p>
+          <a class="btn ghost" href="/connect">How to connect an AI assistant</a>
+        </>
+      )}
+    </div>
+  </main>
+</Base>

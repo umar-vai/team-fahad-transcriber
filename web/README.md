@@ -7,6 +7,7 @@ Everything runs on Cloudflare:
 | Part | Where | What it does |
 | --- | --- | --- |
 | `web/` | Worker `team-fahad-transcriber` (Astro) | Pages, Google sign-in, Gemini calls, history API |
+| `/mcp` | inside the web Worker | The connector for Claude, ChatGPT and other AI assistants |
 | D1 `team-fahad-transcriber` | Cloudflare D1 | Users, login sessions, transcription history, one summary row per Drive folder |
 | Durable Object `BatchRunner` | inside the web Worker | Runs Google Drive folder batches in the background and keeps their live progress |
 
@@ -23,15 +24,15 @@ Everything runs on Cloudflare:
 - **Other media links:** public Facebook videos and Reels, Instagram video posts and Reels, and single Google Drive files are fetched through the Worker without a media container. Direct audio or video files must allow cross-origin downloads in the browser. The tab processes one media file at a time using the browser's audio decoder, up to 100 MB per linked file.
 - While browser transcription is processing links, files or live voice, navigation opens in a new tab so the work can finish.
 - **Google Drive folder:** paste a public folder link and pick Smart clean or
-  Subtitles (timed). The server lists every **MP3, WAV and FLAC** file (subfolders
+  Subtitles (timed). The server lists every **MP3, WAV, FLAC, M4A, MP4 and MOV** file (subfolders
   too, sorted by name so "2" comes before "10") and works through them one by
   one in a `BatchRunner` Durable Object, so the browser can be closed. Each file
   is cut into pieces of about 5 minutes (or at most 10 MB) by reading byte ranges
   straight from Drive (`src/lib/drivefetch.ts`, `src/lib/audiosplit.ts`), with no
-  FFmpeg and no container, and every piece is sent to Gemini. Each finished file
-  is saved to History, gets a row in the folder's Notion table and a row in the
-  folder's Google Sheets tab. Failed files are listed as "Failed"; "Retry failed"
-  replaces those rows when they succeed. Other formats (mp4, m4a ...) are skipped.
+  FFmpeg and no container, and every piece is sent to Gemini. Of MP4, M4A and MOV files only the
+  sound is read. Each finished file is saved to History. For admins and members of the original
+  team it also gets a row in the folder's Notion table and Google Sheets tab; other people's
+  transcripts never go there. "Retry failed" tries failed files again. Other formats are skipped.
   Progress is shown on the **Folders** page.
 - **Low Cloudflare usage:** live progress is stored in the Durable Object, not in
   D1. D1 gets one row per folder (written at start and end) and one history row
@@ -40,6 +41,22 @@ Everything runs on Cloudflare:
   seconds) and each piece is transcribed right away.
 - The Worker asks Gemini which models the key can use, skips retired models and
   remembers the one that works. Model "thinking" is set to minimal for speed.
+
+## Accounts, plans and limits
+
+- **My plan** (`/account`): everyone sees their plan, the minutes used this month (Bangladesh time), what is left, when
+  the plan ends and which teams they are in. The same meter is in the side menu. They can ask for another plan there.
+- **Plan requests** arrive on **Pricing and plans** (admins, with a counter in the menu). *Accept* turns the plan on with
+  an end date; *Decline* closes the request. Payment itself happens outside the website.
+- **Plan limits** are a switch on the same page, **off by default**. Off: usage is shown, nobody is stopped. On: when the
+  month's minutes are used up, or a file is longer than the plan allows, new recordings do not start (uploads, links,
+  folders, personal Bridge PCs and AI assistants). In a running folder the files that do not fit are marked Failed and
+  *Retry failed* takes them later. Admins and team work have no limit.
+- Deleting a transcript does not give its minutes back (`usage_removed`).
+- **History**: search, filter by kind, pages, download or delete several at once. A transcript's text, subtitle lines and
+  speaker names can be corrected on its page.
+- **Team people:** managers add and remove *viewers* on the team's **People** tab. Only admins make managers.
+- D1 migration `0017_accounts.sql` is applied by the deploy workflow.
 
 ## Nightly automation for Drive "Computers" (Auto page)
 
@@ -70,12 +87,47 @@ A Windows app (`bridge/`) on each PC watches a folder and sends every new audio 
 are back, `/api/bridge/complete` merges them, saves the transcript to History and appends a row to the PC's own
 Google Sheets tab (Date column in front, same columns as the nightly automation).
 
+- **Switched off or over the limit:** when a team's Bridge PCs are switched off, or a personal PC's owner is over the plan limit, the server answers 429: the app keeps the files and sends them later.
 - **Pair a PC:** on the **Auto** page type a name, press *Get pairing code*, enter the code in the bridge app (valid 15 minutes, works once). The PC gets its own token; only its SHA-256 hash is stored. *Remove* on the Auto page revokes it at once.
 - **Auto page** shows each PC live (online, transcribing, waiting, failed, today's count); output style and language for all PCs are set there too.
 - **Never twice:** `bridge_files` keeps a fingerprint per file per PC. A repeated *complete* call (after a network error) is safe: the same History row and the same sheet row are used. Failed files get a *Failed* row that is replaced when the file later works.
 - **No Notion** for bridge PCs (Sheets and History only).
 - Needs `GOOGLE_SERVICE_ACCOUNT_JSON` and `SHEETS_SPREADSHEET_ID` for the sheet rows; without them History still works.
 - D1 migration `0006_bridge.sql` is applied by the deploy workflow.
+
+## AI assistants (MCP connector)
+
+Claude, ChatGPT and other AI assistants can use the transcriber themselves. The person asks in the chat, the
+assistant starts the job here and brings the transcript back. The **AI assistants** page (`/connect`) shows the
+address, the steps for each app and the connected assistants, each with a *Disconnect* button.
+
+**Address:** `https://transcribe.abdullahfahad.com/mcp`
+
+- **Claude:** claude.ai → Customize → Connectors → *Add custom connector* → paste the address → sign in with Google → *Allow*.
+- **ChatGPT:** Plugins (or Settings → Apps; some accounts need Developer mode) → add a custom MCP server → paste the address → OAuth.
+- **Claude Code:** `claude mcp add --transport http teamcriber https://transcribe.abdullahfahad.com/mcp`, then `/mcp`.
+
+| Tool | What it does |
+| --- | --- |
+| `transcribe` | One YouTube, Facebook, Instagram, Google Drive or direct file link, or a file attached in ChatGPT |
+| `transcribe_drive_folder` | Every recording in a Drive folder (up to 500), in the background |
+| `check_transcription` | Progress of a job; waits a little for it to finish |
+| `get_transcript` | The transcript as text, with times, as SRT or as VTT, in pages of 20,000 characters |
+| `search_transcripts` | Finds earlier transcripts by title or words |
+| `find_drive_files` | Finds recordings by name in the connected Drive accounts |
+
+- **Formats:** MP3, WAV, FLAC (up to 12 MB), M4A, MP4 and MOV. For MP4 only the AAC sound is read, with byte ranges
+  and no FFmpeg (`src/lib/mp4audio.ts`). Streaming (fragmented) MP4 files are refused with a clear message.
+- **Private Drive files** can be opened only through a Drive account connected to a team that the person manages.
+  Every other Drive file must be shared as "Anyone with the link".
+- **YouTube length:** when YouTube does not tell our server the length of a video, the assistant is asked to call again
+  with `video_minutes`.
+- **Never twice:** the same request within 6 hours returns the same job, unless the assistant asks for a new one.
+  Each person can start 200 jobs a day this way.
+- Transcripts are saved to the person's **History**. Folders started here make no Notion page and no spreadsheet tab.
+- **Sign-in** is OAuth 2.1 with PKCE, written on D1 (`src/mcp/oauth.ts`). Tokens are stored only as SHA-256 hashes, an
+  access token lasts one hour, and refresh tokens change on every use. `ALLOWED_EMAILS` applies as usual.
+- No new secret is needed. D1 migration `0016_mcp_connector.sql` is applied by the deploy workflow.
 
 ## SmartComm call center (Call insights tab)
 

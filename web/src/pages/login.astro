@@ -2,10 +2,11 @@
 import Base from "../layouts/Base.astro";
 import Icon from "../components/Icon.astro";
 import Logo from "../components/Logo.astro";
+import { safeNext } from "../lib/http";
 import { devLoginEnabled, googleConfigured } from "../lib/auth";
 
-const next = Astro.url.searchParams.get("next") || "/";
-if (Astro.locals.user) return Astro.redirect(next.startsWith("/") && !next.startsWith("//") ? next : "/");
+const next = safeNext(Astro.url.searchParams.get("next"));
+if (Astro.locals.user) return Astro.redirect(next);
 const error = Astro.url.searchParams.get("error");
 const setupMissing = error === "setup" || !googleConfigured();
 const dev = devLoginEnabled(Astro.url);

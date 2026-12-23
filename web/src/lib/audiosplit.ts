@@ -18,7 +18,7 @@ export interface WavFormat {
 }
 
 export interface AudioInfo {
-  kind: "mp3" | "wav" | "flac";
+  kind: "mp3" | "wav" | "flac" | "mp4";
   /** First byte of the audio data (after tags or the WAV header). */
   dataStart: number;
   /** One past the last byte of the audio data. */
@@ -27,6 +27,8 @@ export interface AudioInfo {
   duration: number;
   bytesPerSec: number;
   wav?: WavFormat;
+  /** MP4, M4A, MOV: where the file's index is (see mp4audio.ts). Their parts count sound samples, not bytes. */
+  mp4?: { start: number; end: number };
 }
 
 export interface PartPlan {
@@ -53,10 +55,42 @@ export const MAX_FLAC_BYTES = 12 * 1024 * 1024;
 
 // ---------- Probing ----------
 
-export function probeAudio(head: Uint8Array, totalSize: number): AudioInfo {
-  if (ascii(head, 0, 4) === "RIFF" && ascii(head, 8, 4) === "WAVE") return probeWav(head, totalSize);
-  if (ascii(head, 0, 4) === "fLaC") return probeFlac(head, totalSize);
-  return probeMp3(head, totalSize);
+/**
+ * The first bytes are not enough: the audio starts at `at` (after a big ID3 tag, for example one with a cover picture).
+ * Read PROBE_BYTES from there and call probeAudioFrom, or use probeAudioWith, which does it.
+ */
+export class NeedBytesAt extends UnsupportedAudioError {
+  constructor(readonly at: number) {
+    super("This file is not a readable MP3, WAV or FLAC audio file.");
+  }
+}
+
+/** `head` holds the bytes of the file from offset `base` (0 = the start of the file). */
+export function probeAudio(head: Uint8Array, totalSize: number, base = 0): AudioInfo {
+  if (base === 0 && ascii(head, 0, 4) === "RIFF" && ascii(head, 8, 4) === "WAVE") return probeWav(head, totalSize);
+  if (base === 0 && ascii(head, 0, 4) === "fLaC") return probeFlac(head, totalSize);
+  return probeMp3(head, totalSize, base);
+}
+
+/** How many more reads from further into the file are allowed while looking for the first MP3 frame. */
+const MAX_PROBE_HOPS = 4;
+
+/** Probes the file, reading further into it when tags (cover pictures, lyrics) fill the first bytes. */
+export async function probeAudioWith(head: Uint8Array, totalSize: number, read: (start: number, end: number) => Promise<Uint8Array>): Promise<AudioInfo> {
+  let bytes = head;
+  let base = 0;
+  for (let hop = 0; ; hop++) {
+    try {
+      return probeAudio(bytes, totalSize, base);
+    } catch (error) {
+      if (!(error instanceof NeedBytesAt) || hop >= MAX_PROBE_HOPS || error.at >= totalSize || error.at <= base) {
+        throw error instanceof NeedBytesAt ? new UnsupportedAudioError(error.message) : error;
+      }
+      base = error.at;
+      bytes = await read(base, Math.min(totalSize, base + PROBE_BYTES));
+      if (!bytes.length) throw new UnsupportedAudioError("This file is not a readable MP3, WAV or FLAC audio file.");
+    }
+  }
 }
 
 /** FLAC: the STREAMINFO block gives the sample rate and the number of samples. */
@@ -162,19 +196,26 @@ export function findMp3Frame(b: Uint8Array, from: number): number {
   return -1;
 }
 
-function probeMp3(head: Uint8Array, totalSize: number): AudioInfo {
+function probeMp3(head: Uint8Array, totalSize: number, base = 0): AudioInfo {
   let start = 0;
-  // ID3v2 tag at the start: 10 byte header, size as four 7 bit values.
-  if (ascii(head, 0, 3) === "ID3" && head.length >= 10) {
-    const size = (head[6] << 21) | (head[7] << 14) | (head[8] << 7) | head[9];
-    start = 10 + size + ((head[5] & 0x10) !== 0 ? 10 : 0);
+  // ID3v2 tags at the start (sometimes more than one): 10 byte header, size as four 7 bit values.
+  // A tag with a cover picture can be bigger than the bytes read so far.
+  while (start + 10 <= head.length && ascii(head, start, 3) === "ID3" && head[start + 3] < 0x10) {
+    const size = (head[start + 6] << 21) | (head[start + 7] << 14) | (head[start + 8] << 7) | head[start + 9];
+    start += 10 + size + ((head[start + 5] & 0x10) !== 0 ? 10 : 0);
   }
-  if (start >= totalSize) throw new UnsupportedAudioError("This file has no audio in it.");
+  if (base + start >= totalSize) throw new UnsupportedAudioError("This file has no audio in it.");
+  if (start + 4 > head.length) throw new NeedBytesAt(base + start);
   const at = findMp3Frame(head, start);
-  if (at < 0) throw new UnsupportedAudioError("This file is not a readable MP3, WAV or FLAC audio file.");
+  if (at < 0) {
+    // Padding or other data after the tags: look further into the file.
+    if (base + head.length < totalSize && head.length > 4) throw new NeedBytesAt(base + head.length - 4);
+    throw new UnsupportedAudioError("This file is not a readable MP3, WAV or FLAC audio file.");
+  }
   const header = mp3Header(head, at)!;
 
   const dataEnd = totalSize;
+  const dataStart = base + at;
   let duration = 0;
   // Variable bit rate files carry their frame count in a Xing, Info or VBRI frame.
   const frame = head.subarray(at, at + Math.min(header.frameLength, 200));
@@ -195,10 +236,10 @@ function probeMp3(head: Uint8Array, totalSize: number): AudioInfo {
     const frames = ((frame[50] << 24) | (frame[51] << 16) | (frame[52] << 8) | frame[53]) >>> 0;
     if (frames > 0) duration = (frames * header.samplesPerFrame) / header.sampleRate;
   }
-  const audioBytes = dataEnd - at;
+  const audioBytes = dataEnd - dataStart;
   if (!duration) duration = (audioBytes * 8) / header.bitrate; // constant bit rate
   if (!(duration > 0)) throw new UnsupportedAudioError("Could not measure the length of this MP3 file.");
-  return { kind: "mp3", dataStart: at, dataEnd, duration, bytesPerSec: audioBytes / duration };
+  return { kind: "mp3", dataStart, dataEnd, duration, bytesPerSec: audioBytes / duration };
 }
 
 // ---------- Planning ----------

@@ -1,0 +1,23 @@
+---
+/** A page, transcript or folder that is not there (or is not this person's to open). */
+import Base from "../layouts/Base.astro";
+import Icon from "./Icon.astro";
+
+interface Props {
+  title?: string;
+  text?: string;
+  href?: string;
+  label?: string;
+}
+const { title = "Page not found", text = "This address does not exist. It may have been moved or typed wrong.", href = "/", label = "Go to home" } = Astro.props;
+---
+<Base title={`${title} · TEAMCRIBER`}>
+  <section class="card not-found">
+    <div class="empty">
+      <span class="empty-icon"><Icon name="search" size="lg" /></span>
+      <h1>{title}</h1>
+      <p>{text}</p>
+      <a class="btn" href={href}>{label}</a>
+    </div>
+  </section>
+</Base>

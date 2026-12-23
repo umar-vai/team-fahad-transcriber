@@ -23,7 +23,7 @@ export interface DriveFolder {
   id: string;
   name: string;
   files: DriveFile[];
-  method: "service-account" | "api-key" | "public-page";
+  method: "account" | "service-account" | "api-key" | "public-page";
 }
 
 /** MP3 and WAV can be cut by bytes; FLAC is sent whole (up to 12 MB). No container is needed to prepare them. */
@@ -32,17 +32,26 @@ const FOLDER_MIME = "application/vnd.google-apps.folder";
 const MAX_FILES = 5000;
 const MAX_DEPTH = 4;
 
+/**
+ * The folder id of a Google Drive folder link. The link may sit inside other pasted text
+ * ("ijtima audio: https://drive.google.com/..."), lack https://, or have extra parts (u/0, ?usp=sharing).
+ */
 export function driveFolderId(raw: string): string | null {
+  const found = String(raw || "").match(/(?:https?:\/\/)?(?:[\w-]+\.)*drive\.google\.com\/[^\s<>"'`]*/i);
+  if (!found) return null;
+  let link = found[0].replace(/[).,;:!?\]]+$/, "");
+  if (!/^https?:\/\//i.test(link)) link = `https://${link}`;
   let url: URL;
   try {
-    url = new URL(raw.trim());
+    url = new URL(link);
   } catch {
     return null;
   }
-  if (!/(^|\.)drive\.google\.com$/.test(url.hostname)) return null;
+  if (!/(^|\.)drive\.google\.com$/i.test(url.hostname)) return null;
   const match = url.pathname.match(/\/folders\/([\w-]{10,})/);
   if (match) return match[1];
-  if (/\/(open|embeddedfolderview|folderview)$/.test(url.pathname)) return url.searchParams.get("id");
+  const id = url.searchParams.get("id");
+  if (/\/(open|embeddedfolderview|folderview)\/?$/.test(url.pathname) && id && /^[\w-]{10,}$/.test(id)) return id;
   return null;
 }
 
@@ -59,6 +68,13 @@ export function isMedia(name: string, mimeType?: string): boolean {
   return Boolean(mimeType && /^audio\/(mpeg|mp3|wav|x-wav|wave|vnd\.wave|flac|x-flac)$/i.test(mimeType));
 }
 
+/** MP4, M4A and MOV: the server reads only their sound (see mp4audio.ts). Off for the nightly job. */
+export function isMp4Media(name: string, mimeType?: string): boolean {
+  return /\.(mp4|m4a|m4v|mov)$/i.test(name) || Boolean(mimeType && /^(video\/(mp4|quicktime|x-m4v)|audio\/(mp4|x-m4a|m4a))$/i.test(mimeType));
+}
+
+type Wanted = (name: string, mimeType?: string) => boolean;
+
 function naturalSort(files: DriveFile[]): DriveFile[] {
   const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
   return files.sort((a, b) => collator.compare(a.path, b.path));
@@ -71,13 +87,13 @@ function driveBase(): string {
   return env.DRIVE_API_BASE || "https://www.googleapis.com/drive/v3";
 }
 
-type ApiGet = (path: string, params: Record<string, string>) => Promise<any>;
+export type ApiGet = (path: string, params: Record<string, string>) => Promise<any>;
 
-function apiWithServiceAccount(): ApiGet {
+export function apiWithServiceAccount(): ApiGet {
   return (path, params) => googleApi(`${driveBase()}/${path}?${new URLSearchParams(params)}`);
 }
 
-function apiWithKey(key: string): ApiGet {
+export function apiWithKey(key: string): ApiGet {
   return async (path, params) => {
     const response = await fetch(`${driveBase()}/${path}?${new URLSearchParams({ ...params, key })}`);
     const payload: any = await response.json().catch(() => ({}));
@@ -90,7 +106,7 @@ function apiWithKey(key: string): ApiGet {
   };
 }
 
-async function listWithApi(folderId: string, get: ApiGet): Promise<{ name: string; files: DriveFile[] }> {
+async function listWithApi(folderId: string, get: ApiGet, wanted: Wanted): Promise<{ name: string; files: DriveFile[] }> {
   const shared = { supportsAllDrives: "true" };
   const root = await get(`files/${folderId}`, { ...shared, fields: "id,name,mimeType" });
   if (root.mimeType !== FOLDER_MIME) throw new HttpError(400, "This Drive link is a file, not a folder. Paste the folder link.");
@@ -116,7 +132,7 @@ async function listWithApi(folderId: string, get: ApiGet): Promise<{ name: strin
         }
         if (mimeType === FOLDER_MIME) {
           if (depth < MAX_DEPTH) await walk(fileId, `${prefix}${name} / `, depth + 1);
-        } else if (isMedia(name, mimeType) && files.length < MAX_FILES) {
+        } else if (wanted(name, mimeType) && files.length < MAX_FILES) {
           files.push({ id: fileId, name, path: prefix + name, mimeType, size: item.size ? Number(item.size) : undefined });
         }
       }
@@ -157,7 +173,7 @@ export function parseEmbeddedFolderView(html: string): { name: string; entries: 
   return { name, entries };
 }
 
-async function listWithPublicPage(folderId: string): Promise<{ name: string; files: DriveFile[] }> {
+async function listWithPublicPage(folderId: string, wanted: Wanted): Promise<{ name: string; files: DriveFile[] }> {
   const files: DriveFile[] = [];
   let rootName = "Drive folder";
   const walk = async (id: string, prefix: string, depth: number) => {
@@ -175,7 +191,7 @@ async function listWithPublicPage(folderId: string): Promise<{ name: string; fil
     for (const entry of page.entries) {
       if (entry.folder) {
         if (depth < MAX_DEPTH) await walk(entry.id, `${prefix}${entry.name} / `, depth + 1);
-      } else if (isMedia(entry.name) && files.length < MAX_FILES) {
+      } else if (wanted(entry.name) && files.length < MAX_FILES) {
         files.push({ id: entry.id, name: entry.name, path: prefix + entry.name });
       }
     }
@@ -184,11 +200,17 @@ async function listWithPublicPage(folderId: string): Promise<{ name: string; fil
   return { name: rootName, files };
 }
 
-export async function listDriveFolder(folderId: string): Promise<DriveFolder> {
+/** get: read the folder with this connected account instead. mp4: also list MP4, M4A and MOV files. */
+export async function listDriveFolder(folderId: string, options: { get?: ApiGet; mp4?: boolean } = {}): Promise<DriveFolder> {
+  const wanted: Wanted = options.mp4 ? (name, mime) => isMedia(name, mime) || isMp4Media(name, mime) : isMedia;
+  if (options.get) {
+    const result = await listWithApi(folderId, options.get, wanted);
+    return { id: folderId, name: result.name, files: naturalSort(result.files), method: "account" };
+  }
   const attempts: { method: DriveFolder["method"]; run: () => Promise<{ name: string; files: DriveFile[] }> }[] = [];
-  if (serviceAccount()) attempts.push({ method: "service-account", run: () => listWithApi(folderId, apiWithServiceAccount()) });
-  if (env.GOOGLE_DRIVE_API_KEY) attempts.push({ method: "api-key", run: () => listWithApi(folderId, apiWithKey(env.GOOGLE_DRIVE_API_KEY!)) });
-  attempts.push({ method: "public-page", run: () => listWithPublicPage(folderId) });
+  if (serviceAccount()) attempts.push({ method: "service-account", run: () => listWithApi(folderId, apiWithServiceAccount(), wanted) });
+  if (env.GOOGLE_DRIVE_API_KEY) attempts.push({ method: "api-key", run: () => listWithApi(folderId, apiWithKey(env.GOOGLE_DRIVE_API_KEY!), wanted) });
+  attempts.push({ method: "public-page", run: () => listWithPublicPage(folderId, wanted) });
 
   let lastError: unknown = null;
   for (const attempt of attempts) {

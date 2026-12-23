@@ -86,7 +86,10 @@ export const PATCH: APIRoute = handler(async (context) => {
   return json({ ok: true });
 });
 
-/** Delete an empty team. A team that still has Drive accounts or PCs must be emptied first. */
+/**
+ * Delete a team with everything saved for it. Drive accounts and PCs must be removed first, and when it holds
+ * transcripts the admin types the team's name (?confirm=), because nobody could open them afterwards.
+ */
 export const DELETE: APIRoute = handler(async (context) => {
   requireAdmin(context);
   const workspace = await getWorkspace(context.url.searchParams.get("id") || "");
@@ -96,8 +99,17 @@ export const DELETE: APIRoute = handler(async (context) => {
     `SELECT (SELECT COUNT(*) FROM drive_accounts WHERE workspace_id = ?1) + (SELECT COUNT(*) FROM bridge_devices WHERE workspace_id = ?1) AS n`,
   ).bind(workspace.id).first<{ n: number }>();
   if (Number(busy?.n || 0) > 0) throw new HttpError(400, "Disconnect this team's Drive accounts and remove its PCs first.");
+  const held = await env.DB.prepare(
+    `SELECT (SELECT COUNT(*) FROM transcriptions WHERE workspace_id = ?1) AS transcripts,
+            (SELECT COUNT(*) FROM batches WHERE workspace_id = ?1 AND status = 'running') AS running`,
+  ).bind(workspace.id).first<{ transcripts: number; running: number }>();
+  if (held?.running) throw new HttpError(400, "A folder job of this team is still running. Stop it or wait until it is done.");
+  if (held?.transcripts && (context.url.searchParams.get("confirm") || "").trim() !== workspace.name) {
+    throw new HttpError(409, `${workspace.name} has ${held.transcripts} transcripts, and they are deleted with it. Type the team's name to confirm.`);
+  }
   await env.DB.batch([
-    env.DB.prepare("DELETE FROM workspace_members WHERE workspace_id = ?").bind(workspace.id),
+    ...["smartcomm_calls", "smartcomm_days", "smartcomm_agent_tabs", "smartcomm_accounts", "drive_jobs", "batches", "transcriptions", "bridge_invites", "bridge_pairing", "workspace_members"]
+      .map((table) => env.DB.prepare(`DELETE FROM ${table} WHERE workspace_id = ?`).bind(workspace.id)),
     env.DB.prepare("DELETE FROM workspaces WHERE id = ?").bind(workspace.id),
   ]);
   return json({ ok: true });

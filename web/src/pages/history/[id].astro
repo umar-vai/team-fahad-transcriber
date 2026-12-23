@@ -1,5 +1,6 @@
 ---
 import Base from "../../layouts/Base.astro";
+import NotFound from "../../components/NotFound.astro";
 import Results from "../../components/Results.astro";
 import Icon from "../../components/Icon.astro";
 import { transcriptAccess } from "../../lib/workspaces";
@@ -9,9 +10,9 @@ import { fixDriveTitles } from "../../lib/drivename";
 const user = Astro.locals.user;
 if (!user) return Astro.redirect(`/login?next=${encodeURIComponent(Astro.url.pathname)}`);
 const found = await transcriptAccess(user, String(Astro.params.id || ""));
-if (!found) return new Response("Not found", { status: 404 });
-const { row, canEdit, workspace } = found;
-await fixDriveTitles([row]).catch(() => undefined);
+if (!found) Astro.response.status = 404;
+const { row, canEdit, workspace } = found || { row: {}, canEdit: false, workspace: null };
+if (found) await fixDriveTitles([row]).catch(() => undefined);
 const segments = JSON.parse(row.segments_json || "[]");
 const result = {
   title: row.title,
@@ -25,19 +26,23 @@ const result = {
   estimatedTimes: row.mode !== "detailed",
   historyId: row.id,
   extras: JSON.parse(row.extras_json || "{}"),
+  canEdit,
 };
 const isUrl = typeof row.source_ref === "string" && /^https?:\/\//.test(row.source_ref);
+const facts = [SOURCE_LABEL[row.source_type] || row.source_type, isUrl ? "" : row.source_ref].filter(Boolean).join(" · ");
 const backHref = workspace ? `/auto?team=${encodeURIComponent(workspace.id)}&tab=transcripts` : "/history";
 const backLabel = workspace ? `${workspace.name} transcripts` : "History";
 ---
+{!found ? (
+  <NotFound title="Transcript not found" text="It was deleted, or it belongs to someone else. If a colleague sent you this link, ask an admin to add you to their team." href="/history" label="Open my History" />
+) : (
 <Base title={`${row.title} · TEAMCRIBER`}>
   <a class="back" href={backHref}><Icon name="back" size="sm" />{backLabel}</a>
   <div class="page-head">
     <div>
       {workspace && <div class="eyebrow"><Icon name="users" size="sm" />{workspace.name}</div>}
-      <p class="small-text" style="margin:0">
-        {SOURCE_LABEL[row.source_type] || row.source_type}{" · "}
-        {isUrl ? <a href={row.source_ref} rel="noopener noreferrer" target="_blank">{row.source_ref}</a> : (row.source_ref || "")}
+      <p class="small-text" style="margin:0;overflow-wrap:anywhere">
+        {facts}{isUrl && <> · <a href={row.source_ref} rel="noopener noreferrer" target="_blank">{row.source_ref}</a></>}
         {" · "}<span data-time={row.created_at}></span>
       </p>
     </div>
@@ -48,28 +53,39 @@ const backLabel = workspace ? `${workspace.name} transcripts` : "History";
       </div>
     )}
   </div>
-  <Results />
+  <Results heading="h1" />
   <script type="application/json" id="result-data" set:html={JSON.stringify({ ...result, back: backHref }).replace(/</g, "\\u003c")}></script>
 </Base>
+)}
 <script>
   import { initResults, showResult } from "../../scripts/results";
-  const data = JSON.parse(document.getElementById("result-data")!.textContent || "{}");
-  initResults();
-  showResult(data);
-  document.getElementById("history-link")?.classList.add("hidden");
-  const fmt = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit" });
-  document.querySelectorAll<HTMLElement>("[data-time]").forEach((el) => (el.textContent = fmt.format(new Date(Number(el.dataset.time)))));
-  document.getElementById("delete")?.addEventListener("click", async () => {
-    if (!confirm("Delete this transcript? This cannot be undone.")) return;
-    const response = await fetch(`/api/history/${data.historyId}`, { method: "DELETE" });
-    if (!response.ok) return (window as any).toast?.("Could not delete it.", "error");
-    location.href = data.back;
-  });
-  document.getElementById("rename")?.addEventListener("click", async () => {
-    const title = prompt("New title", data.title);
-    if (!title || !title.trim()) return;
-    const response = await fetch(`/api/history/${data.historyId}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ title }) });
-    if (!response.ok) return (window as any).toast?.("Could not rename it.", "error");
-    location.reload();
-  });
+  const toast = (message: string, kind?: "error") => (window as any).toast?.(message, kind);
+  const source = document.getElementById("result-data");
+  if (source) {
+    const data = JSON.parse(source.textContent || "{}");
+    initResults();
+    showResult(data);
+    document.getElementById("history-link")?.classList.add("hidden");
+    const fmt = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit" });
+    document.querySelectorAll<HTMLElement>("[data-time]").forEach((el) => (el.textContent = fmt.format(new Date(Number(el.dataset.time)))));
+    const send = async (method: string, body?: unknown) => {
+      const response = await fetch(`/api/history/${data.historyId}`, { method, headers: { "content-type": "application/json" }, body: body ? JSON.stringify(body) : undefined }).catch(() => null);
+      if (response?.ok) return true;
+      const answer: any = await response?.json().catch(() => null);
+      toast(answer?.error || "That did not work. Check your internet connection and try again.", "error");
+      return false;
+    };
+    document.getElementById("delete")?.addEventListener("click", async () => {
+      if (!confirm("Delete this transcript? This cannot be undone.")) return;
+      if (await send("DELETE")) location.href = data.back;
+    });
+    document.getElementById("rename")?.addEventListener("click", async () => {
+      const title = prompt("New title", data.title)?.trim();
+      if (!title || title === data.title || !(await send("PATCH", { title }))) return;
+      data.title = title;
+      document.getElementById("result-title")!.textContent = title;
+      document.title = `${title} · TEAMCRIBER`;
+      toast("Renamed");
+    });
+  }
 </script>

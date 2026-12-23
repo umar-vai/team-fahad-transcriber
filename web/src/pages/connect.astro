@@ -1,0 +1,117 @@
+---
+import Base from "../layouts/Base.astro";
+import Icon from "../components/Icon.astro";
+import { listGrants, removeGrant, resourceUrl } from "../mcp/oauth";
+
+const user = Astro.locals.user;
+if (!user) return Astro.redirect("/login?next=/connect");
+if (Astro.request.method === "POST") {
+  const form = await Astro.request.formData();
+  await removeGrant(user.id, String(form.get("disconnect") || ""));
+  return Astro.redirect("/connect?removed=1", 303);
+}
+const grants = await listGrants(user.id);
+const address = resourceUrl(Astro.url.origin);
+const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+const examples = [
+  "Use TEAMCRIBER to transcribe this Google Drive file: (link)",
+  "Transcribe every recording in this Drive folder and give me one summary per file: (folder link)",
+  "Find the recording named \"Class 12\" in our Drive and transcribe it with subtitles.",
+  "এই ইউটিউব ভিডিওটা টিমক্রাইবার দিয়ে বাংলায় ট্রান্সক্রাইব করে দাও: (link)",
+];
+---
+<Base title="AI assistants · TEAMCRIBER">
+  <div class="page-head">
+    <div>
+      <h1>AI assistants</h1>
+      <p>Let Claude, ChatGPT and other AI assistants transcribe with TEAMCRIBER. You ask in the chat, and the transcript comes back there.</p>
+    </div>
+  </div>
+  <div class="stack loose">
+    {Astro.url.searchParams.has("removed") && <p class="notice ok"><Icon name="check" /><span>Disconnected. The assistant can no longer use your account.</span></p>}
+    <section class="card stack">
+      <div>
+        <h2>Connector address</h2>
+        <p class="muted" style="margin-top:4px">Add this address as a custom connector (MCP server) in your AI app, then sign in with Google and press Allow.</p>
+      </div>
+      <div class="row">
+        <input type="text" readonly value={address} id="address" aria-label="Connector address" style="flex:1;min-width:220px" />
+        <button class="btn" type="button" id="copy"><Icon name="copy" />Copy</button>
+      </div>
+    </section>
+
+    <section class="card flush">
+      <div class="card-head"><h2>How to add it</h2></div>
+      <div class="card-body stack">
+        <div>
+          <h3>Claude</h3>
+          <ol class="connect-steps">
+            <li>Open <a href="https://claude.ai/customize/connectors" target="_blank" rel="noopener">Customize, Connectors</a> and choose <b>Add custom connector</b>. On a Team or Enterprise plan, an owner adds it in the organization settings.</li>
+            <li>Paste the connector address and press <b>Continue</b>. For the sign-in method choose <b>OAuth</b> with automatic registration.</li>
+            <li>Press <b>Connect</b>, sign in with Google and press <b>Allow</b>.</li>
+          </ol>
+        </div>
+        <div>
+          <h3>ChatGPT</h3>
+          <ol class="connect-steps">
+            <li>In ChatGPT on the web, open <b>Plugins</b> (in some accounts: Settings, Apps) and choose to add a custom MCP server. Some accounts must switch on <b>Developer mode</b> in the settings first. A paid plan is needed.</li>
+            <li>Paste the connector address and choose <b>OAuth</b>.</li>
+            <li>Sign in with Google and press <b>Allow</b>.</li>
+          </ol>
+        </div>
+        <div>
+          <h3>Claude Code</h3>
+          <p class="muted">Run this once, then type <code>/mcp</code> to sign in:</p>
+          <pre class="connect-code"><code>claude mcp add --transport http teamcriber {address}</code></pre>
+        </div>
+      </div>
+    </section>
+
+    <section class="card stack">
+      <h2>What you can ask</h2>
+      <ul class="connect-steps">{examples.map((text) => <li>{text}</li>)}</ul>
+      <p class="muted">Works with YouTube, public Facebook and Instagram videos, direct links and Google Drive (MP3, WAV, FLAC, M4A, MP4, MOV). Drive files must be shared as "Anyone with the link", or be in a Drive account that is connected to a team you manage.</p>
+    </section>
+
+    <section class="card flush">
+      <div class="card-head"><h2>Connected assistants</h2></div>
+      {grants.length === 0 ? (
+        <div class="empty">
+          <span class="empty-icon"><Icon name="link" size="lg" /></span>
+          <h3>Nothing connected yet</h3>
+          <p>An assistant appears here after you press Allow.</p>
+        </div>
+      ) : (
+        <div class="list">
+          {grants.map((grant) => (
+            <div class="list-item">
+              <span class="li-icon"><Icon name="link" /></span>
+              <span class="li-main">
+                <span class="li-title">{grant.client_name}</span>
+                <span class="li-sub">Connected {day(grant.created_at)}, last used {day(grant.last_used_at)}</span>
+              </span>
+              <form method="post"><button class="btn danger small" type="submit" name="disconnect" value={grant.id} aria-label={`Disconnect ${grant.client_name}`}>Disconnect</button></form>
+            </div>
+          ))}
+        </div>
+      )}
+    </section>
+  </div>
+</Base>
+<style>
+  .connect-steps { margin: 8px 0 0; padding-left: 20px; display: grid; gap: 6px; }
+  .connect-code { margin: 8px 0 0; padding: 12px 14px; background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--radius); overflow-x: auto; font-size: 13px; }
+</style>
+<script>
+  import { answerIn } from "../scripts/format";
+  const input = document.getElementById("address") as HTMLInputElement;
+  const copy = document.getElementById("copy") as HTMLButtonElement;
+  copy.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(input.value);
+      answerIn(copy, "Copied");
+    } catch {
+      input.select();
+    }
+  });
+</script>

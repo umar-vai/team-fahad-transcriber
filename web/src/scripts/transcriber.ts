@@ -12,7 +12,6 @@ const SHAYARI_LANGUAGE = "Urdu / Hindi shayari";
 const PARALLEL = 6;
 const BROWSER_DECODE_LIMIT = 300 * 1024 * 1024;
 const MAX_FILE_BYTES = 2 * 1024 * 1024 * 1024;
-const UPLOAD_PIECE = 50 * 1024 * 1024;
 
 const $ = (id: string): any => document.getElementById(id);
 
@@ -48,6 +47,7 @@ function showError(message: string): void {
   const box = $("error-box");
   box.textContent = message;
   box.classList.remove("hidden");
+  box.scrollIntoView({ behavior: scrollMode(), block: "nearest" });
 }
 
 function clearError(): void {
@@ -161,16 +161,18 @@ async function transcribePieces<T>(
   return [...initial, ...remaining];
 }
 
-function query(s: Settings, duration: number): string {
+function query(s: Settings, duration: number, total: number): string {
   const params = new URLSearchParams({ mode: s.mode, language: s.language, vocab: s.vocab, duration: duration.toFixed(2) });
+  if (total) params.set("total", String(Math.round(total)));
   if (s.shayariPart) params.set("shayariPart", s.shayariPart);
   return params.toString();
 }
 
-async function transcribeWav(piece: Piece, s: Settings): Promise<PieceResult> {
+/** total: the length of the whole recording, so the plan is checked against the file and not against one piece. */
+async function transcribeWav(piece: Piece, s: Settings, total = 0): Promise<PieceResult> {
   if (!hasSound(piece.samples)) return { offset: piece.offset, duration: piece.duration, transcript: "", segments: [] };
   const payload = await withRetry(async () => {
-    const response = await fetch(`/api/transcribe?${query(s, piece.duration)}`, {
+    const response = await fetch(`/api/transcribe?${query(s, piece.duration, total)}`, {
       method: "POST",
       headers: { "content-type": "audio/wav" },
       body: encodeWav(piece.samples),
@@ -222,15 +224,32 @@ async function finish(
     result.meaningState = undefined;
     return result;
   }
-  try {
-    const saved = await postJson("/api/history", { ...result, segments: result.segments });
-    result.historyId = saved.id;
-  } catch (error) {
-    console.warn("Could not save to history", error);
-  }
+  await saveResult(result);
   // Started after the save so the meaning can update the saved history entry.
   if (pieces.meaning) void addMeaning(result, pieces.meaning);
   return result;
+}
+
+/** Save to History. When it does not work the result says so and offers to try again: nothing is lost silently. */
+async function saveResult(result: Result): Promise<void> {
+  try {
+    const { save: _, saveError: __, ...body } = result;
+    result.saveId ||= crypto.randomUUID();
+    const saved = await withRetry(async () => {
+      // Not postJson: after a sign-out it would leave the page, and the text with it.
+      const response = await fetch("/api/history", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...body, id: result.saveId }) });
+      const payload = (await response.json().catch(() => ({}))) as any;
+      if (response.status === 401) throw new FatalError("You were signed out. Sign in again in another tab, then come back here.");
+      if (!response.ok) throw response.status < 500 && response.status !== 429 ? new FatalError(payload.error || `Error ${response.status}`) : new Error(payload.error || `Error ${response.status}`);
+      return payload;
+    });
+    result.historyId = saved.id;
+    result.saveError = undefined;
+  } catch (error) {
+    console.warn("Could not save to history", error);
+    result.saveError = error instanceof Error ? error.message : String(error);
+    result.save = () => saveResult(result);
+  }
 }
 
 function sortedShayari(pieces: PieceResult[]) {
@@ -263,68 +282,6 @@ async function addMeaning(result: Result, meaning: Promise<string>): Promise<voi
   refreshResult(result);
 }
 
-// ---------- Container jobs (links and large files) ----------
-
-async function waitForJob(job: string, labelPrefix: string): Promise<{ title: string; duration: number; parts: { index: number; offset: number; duration: number }[] }> {
-  const started = Date.now();
-  const labels: Record<string, string> = {
-    starting: "Starting media helper…",
-    downloading: "Downloading media…",
-    uploading: "Uploading…",
-    converting: "Extracting audio…",
-  };
-  while (true) {
-    const response = await fetch(`/api/media/status?job=${job}`);
-    const state = (await response.json().catch(() => ({ status: "starting" }))) as any;
-    if (state.status === "ready") return state;
-    if (state.status === "error") throw new FatalError(state.error || "Could not prepare this media.");
-    const seconds = Math.round((Date.now() - started) / 1000);
-    setProgress(labels[state.status] || `${labelPrefix}…`, null, `${seconds}s`);
-    if (Date.now() - started > 45 * 60_000) throw new FatalError("Preparing the media took too long.");
-    await new Promise((resolve) => setTimeout(resolve, 2000));
-  }
-}
-
-function releaseJob(job: string): void {
-  fetch(`/api/media/release?job=${job}`, { method: "POST", keepalive: true }).catch(() => {});
-}
-
-async function transcribeJob(job: string, s: Settings, meta: { sourceType: string; sourceRef?: string; fallbackTitle: string }): Promise<Result> {
-  try {
-    return await transcribeJobInner(job, s, meta);
-  } finally {
-    releaseJob(job);
-  }
-}
-
-async function transcribeJobInner(job: string, s: Settings, meta: { sourceType: string; sourceRef?: string; fallbackTitle: string }): Promise<Result> {
-  const state = await waitForJob(job, "Preparing");
-  setProgress("Transcribing…", 0, `0 of ${state.parts.length} parts`);
-  const results = await transcribePieces(state.parts, s, async (part, chosen): Promise<PieceResult> => {
-    const payload = await withRetry(() => postJson("/api/transcribe", { source: "job", job, part: part.index, duration: part.duration, ...chosen }));
-    return pieceResult(part.offset, part.duration, payload);
-  });
-  return finish(results, { title: state.title || meta.fallbackTitle, sourceType: meta.sourceType, sourceRef: meta.sourceRef, duration: state.duration }, s);
-}
-
-async function uploadToContainer(file: File): Promise<string> {
-  const job = crypto.randomUUID();
-  const count = Math.max(1, Math.ceil(file.size / UPLOAD_PIECE));
-  for (let i = 0; i < count; i++) {
-    setProgress("Uploading…", i / count, `${Math.round((i * UPLOAD_PIECE) / 1048576)} of ${Math.round(file.size / 1048576)} MB`);
-    const body = file.slice(i * UPLOAD_PIECE, Math.min(file.size, (i + 1) * UPLOAD_PIECE));
-    await withRetry(async () => {
-      const params = new URLSearchParams({ job, part: String(i), final: i === count - 1 ? "1" : "0", name: file.name });
-      const response = await fetch(`/api/media/upload?${params}`, { method: "POST", body, headers: { "content-type": "application/octet-stream" } });
-      if (!response.ok) {
-        const data = (await response.json().catch(() => ({}))) as any;
-        throw new Error(data.error || "Upload failed.");
-      }
-    });
-  }
-  return job;
-}
-
 // ---------- Sources ----------
 
 async function transcribeFile(file: File, s: Settings): Promise<Result> {
@@ -352,7 +309,7 @@ async function transcribeSamples(samples: Float32Array, meta: { title: string; s
   const duration = samples.length / 16000;
   const pieces = splitIntoPieces(samples, PIECE_SECONDS);
   setProgress("Transcribing…", 0, `0 of ${pieces.length} parts`);
-  const results = await transcribePieces(pieces, s, transcribeWav);
+  const results = await transcribePieces(pieces, s, (piece, chosen) => transcribeWav(piece, chosen, duration));
   return finish(results, { ...meta, duration }, s);
 }
 
@@ -620,12 +577,16 @@ async function runLinkItem(item: QueueItem): Promise<void> {
 
 async function startFolder(): Promise<void> {
   clearError();
-  const url = ($("folder-link") as HTMLInputElement).value.trim();
-  if (!/^https?:\/\/drive\.google\.com\/.*(folders\/|[?&]id=)/i.test(url)) {
-    return showError("Please paste a Google Drive folder link (https://drive.google.com/drive/folders/...).");
+  const input = $("folder-link") as HTMLInputElement;
+  const url = input.value.trim();
+  // The server reads the folder id from the link (also from a link inside other text, or one without https://).
+  if (!url) {
+    input.focus();
+    return showError("Paste the Google Drive folder link first (drive.google.com/drive/folders/...).");
   }
   const mode = (document.querySelector<HTMLInputElement>('input[name="folder-mode"]:checked')?.value) || "smart";
   const button = $("folder-go") as HTMLButtonElement;
+  const label = button.innerHTML;
   button.disabled = true;
   button.textContent = "Reading the folder…";
   try {
@@ -635,7 +596,7 @@ async function startFolder(): Promise<void> {
   } catch (error) {
     showError(error instanceof Error ? error.message : String(error));
     button.disabled = false;
-    button.textContent = "Transcribe whole folder";
+    button.innerHTML = label;
   }
 }
 
@@ -647,6 +608,9 @@ let livePending: Promise<void>[] = [];
 let liveTimer = 0;
 let liveStt: LiveStt | null = null;
 let livePartial = "";
+/** The settings when recording started: changing the page's settings later does not change this recording. */
+let liveSettings: Settings;
+let liveMissed = 0;
 /** The start label with its icon, to put back after recording. */
 let liveLabel = "";
 
@@ -669,8 +633,16 @@ async function toggleLive(): Promise<void> {
   const button = $("live-go") as HTMLButtonElement;
   if (!recorder) {
     clearError();
+    // Ask first: nobody should speak for ten minutes and then hear that the month's minutes are used up.
+    button.disabled = true;
+    const account: any = await fetch("/api/account").then((r) => (r.ok ? r.json() : null)).catch(() => null);
+    button.disabled = false;
+    if (recorder) return;
+    if (account?.problem) return showError(account.problem);
     const s = settings();
-    const liveSettings = { ...s, mode: s.mode === "detailed" ? "verbatim" : s.mode };
+    const chosenLive: Settings = { ...s, mode: s.mode === "detailed" ? "verbatim" : s.mode };
+    liveSettings = chosenLive;
+    liveMissed = 0;
     let detectedLiveLanguage: string | null = null;
     liveResults = [];
     livePending = [];
@@ -700,16 +672,22 @@ async function toggleLive(): Promise<void> {
     }
     recorder = new LiveRecorder((piece) => {
       if (liveStt) return;
-      const chosen = detectedLiveLanguage ? { ...liveSettings, language: detectedLiveLanguage } : liveSettings;
+      const chosen = detectedLiveLanguage ? { ...chosenLive, language: detectedLiveLanguage } : chosenLive;
       const task = withRetry(() => transcribeWav(piece, chosen))
         .then((result) => {
-          if (liveSettings.language === "Auto detect / mixed language" && liveSettings.mode !== "shayari" && !detectedLiveLanguage) {
+          if (chosenLive.language === "Auto detect / mixed language" && chosenLive.mode !== "shayari" && !detectedLiveLanguage) {
             detectedLiveLanguage = inferBanglaLanguage(result.transcript);
           }
           liveResults.push(result);
           renderLive();
         })
-        .catch((error) => showError(error instanceof Error ? error.message : String(error)));
+        .catch((error) => {
+          // Mark the gap, so a missing sentence is never mistaken for silence.
+          liveMissed++;
+          liveResults.push({ offset: piece.offset, duration: piece.duration, transcript: chosenLive.mode === "shayari" ? "" : "[missing part]", segments: [] });
+          renderLive();
+          showError(error instanceof Error ? error.message : String(error));
+        });
       livePending.push(task);
     });
     button.disabled = false;
@@ -752,11 +730,12 @@ async function toggleLive(): Promise<void> {
   button.innerHTML = liveLabel;
   $("live-state").textContent = "";
   refreshButtons();
-  const s = settings();
+  const s = liveSettings;
   const stamp = new Date().toLocaleString();
-  const result = await finish(liveResults, { title: `Live voice ${stamp}`, sourceType: "live", duration: active.elapsed, mode: s.mode === "smart" || s.mode === "shayari" ? s.mode : "verbatim" }, s);
+  const result = await finish(liveMissed && liveMissed === liveResults.length ? [] : liveResults, { title: `Live voice ${stamp}`, sourceType: "live", duration: active.elapsed, mode: s.mode }, s);
   viewResult(result);
-  if (!result.transcript.trim()) showError("No speech was found in this recording.");
+  if (!result.transcript.trim()) showError(liveMissed ? "This recording could not be transcribed. Check your internet connection and try again." : "No speech was found in this recording.");
+  else if (liveMissed) showError(`${liveMissed === 1 ? "One part" : `${liveMissed} parts`} of this recording could not be transcribed. The text shows [missing part] there.`);
 }
 
 // ---------- Batch queue ----------
@@ -881,6 +860,7 @@ async function runQueue(): Promise<void> {
         } else {
           current.state = "done";
           current.result = result;
+          if (result.saveError) showNotice(`"${result.title}" is not saved in History yet. Open it and press "Save again".`);
           if (current.kind === "link") current.name = result.title;
           if (queue.length === 1) viewResult(result);
         }
@@ -1028,8 +1008,14 @@ export function initTranscriber(): void {
   });
   $("live-go").addEventListener("click", () => toggleLive());
   $("folder-go").addEventListener("click", () => startFolder());
+  $("folder-link").addEventListener("keydown", (event: KeyboardEvent) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      void startFolder();
+    }
+  });
   window.addEventListener("beforeunload", (event) => {
-    if (queueRunning || recorder) event.preventDefault();
+    if (queueRunning || recorder || queue.some((i) => i.result?.saveError)) event.preventDefault();
   });
   keepWorkWhileBrowsing();
   // Links started earlier keep running on the server: pick them up again.

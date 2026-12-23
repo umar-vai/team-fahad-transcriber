@@ -7,15 +7,17 @@
     "build": "astro build",
     "preview": "astro build && wrangler dev",
     "check": "astro check",
-    "test:quality": "node --experimental-transform-types --import ./tests/cf-loader.mjs --test tests/transcription-quality.test.mjs tests/shayari.test.mjs tests/drive-batch.test.mjs tests/auto-drive.test.mjs tests/sheet-dashboard.test.mjs tests/batch-dashboard.test.mjs tests/audiosplit.test.mjs tests/drivefetch.test.mjs tests/bridge.test.mjs tests/link-job.test.mjs tests/public-media.test.mjs tests/analytics.test.mjs tests/smartcomm.test.mjs",
+    "test:quality": "node --experimental-transform-types --import ./tests/cf-loader.mjs --test tests/transcription-quality.test.mjs tests/shayari.test.mjs tests/drive-batch.test.mjs tests/auto-drive.test.mjs tests/sheet-dashboard.test.mjs tests/batch-dashboard.test.mjs tests/audiosplit.test.mjs tests/drivefetch.test.mjs tests/bridge.test.mjs tests/link-job.test.mjs tests/public-media.test.mjs tests/analytics.test.mjs tests/smartcomm.test.mjs tests/mp4audio.test.mjs tests/mcp.test.mjs tests/accounts.test.mjs",
     "deploy": "astro build && wrangler deploy",
     "cf-typegen": "wrangler types"
   },
   "dependencies": {
     "@astrojs/cloudflare": "^14.4.6",
     "@audio/decode-mp4": "1.3.1",
+    "@modelcontextprotocol/server": "^2.6.0",
     "astro": "^7.4.8",
-    "fflate": "^0.8.3"
+    "fflate": "^0.8.3",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@astrojs/check": "^0.9.12",

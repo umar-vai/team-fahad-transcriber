@@ -204,9 +204,15 @@ export function initAdmin(): void {
     if (act === "sheet") await patch({ spreadsheet: field("spreadsheet") }, "Spreadsheet saved.");
     if (act === "delete") {
       const t = team();
-      if (!t || !confirm(`Delete ${t.name}? Its members lose access. This only works when it has no PCs and no Drive accounts.`)) return;
+      if (!t) return;
+      let typed = "";
+      if (t.counts.transcripts) {
+        typed = prompt(`${t.name} has ${num(t.counts.transcripts)} transcripts. They are deleted for good together with the team.\n\nType the team's name to confirm:`)?.trim() || "";
+        if (!typed) return;
+        if (typed !== t.name) return toast("The name does not match. Nothing was deleted.", "error");
+      } else if (!confirm(`Delete ${t.name}? Its members lose access.`)) return;
       try {
-        await call(`/api/admin/workspaces?id=${encodeURIComponent(selected)}`, "DELETE");
+        await call(`/api/admin/workspaces?id=${encodeURIComponent(selected)}&confirm=${encodeURIComponent(typed)}`, "DELETE");
         toast(`${t.name} was deleted.`);
         selected = "";
         await reload();

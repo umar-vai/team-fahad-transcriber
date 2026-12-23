@@ -1,20 +1,4 @@
-/**
- * The paid media container was removed to stop its cost, so link downloads and large
- * uploads are off. Google Drive folders of MP3/WAV files are handled by the batch runner
- * without any container. These helpers stay so the old API routes answer with a clear message.
- */
-import { HttpError } from "./http";
-
-const JOB_ID = /^[A-Za-z0-9-]{16,64}$/;
-
-export function checkJobId(job: string | null): string {
-  if (!job || !JOB_ID.test(job)) throw new HttpError(400, "Invalid job id.");
-  return job;
-}
-
-export function mediaFetch(_job: string, _path: string, _init?: RequestInit): Promise<Response> {
-  throw new HttpError(503, "Link downloads and very large uploads are turned off to avoid hosting costs. Use a Google Drive folder with MP3 or WAV files, or upload short audio pieces.");
-}
+/** YouTube links: the video id, and the title and length of a public video. */
 
 export function youtubeId(raw: string): string | null {
   try {
@@ -42,7 +26,8 @@ export async function youtubeInfo(id: string): Promise<{ title: string; duration
     const seconds = html.match(/"lengthSeconds":"(\d+)"/);
     if (seconds) duration = Number(seconds[1]);
     const name = html.match(/<meta name="title" content="([^"]*)"/) || html.match(/<title>([^<]*)<\/title>/);
-    if (name) title = name[1].replace(/ - YouTube$/, "").replace(/&amp;/g, "&").replace(/&#39;/g, "'").replace(/&quot;/g, '"');
+    // The bot check page has an empty title: keep the placeholder, so oEmbed is asked below.
+    title = name?.[1].replace(/\s*-?\s*YouTube$/, "").replace(/&amp;/g, "&").replace(/&#39;/g, "'").replace(/&quot;/g, '"').trim() || title;
   } catch {}
   if (title === "YouTube video") {
     // The watch page may be YouTube's bot check; oEmbed still gives the title.

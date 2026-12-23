@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { env } from "./stubs/cloudflare-workers.mjs";
-import { driveFolderId, parseEmbeddedFolderView } from "../src/lib/drive.ts";
+import { driveFolderId, listDriveFolder, parseEmbeddedFolderView } from "../src/lib/drive.ts";
 import { notionConfigured, notionPageId, transcriptBlocks } from "../src/lib/notion.ts";
 import { safeTabTitle, sheetRow, spreadsheetId } from "../src/lib/sheets.ts";
 import { mergePieces } from "../src/lib/segments.ts";
@@ -88,4 +88,27 @@ test("parts are joined in time order with shifted subtitle times", () => {
   );
   assert.equal(merged.transcript, "প্রথম\n\nদ্বিতীয়");
   assert.deepEqual(merged.segments.map((s) => s.start), [1, 302]);
+});
+
+test("MP4 and M4A files are listed only when asked for, so the website's folders stay as they were", async () => {
+  const FOLDER = "application/vnd.google-apps.folder";
+  const inside = {
+    root: [
+      { id: "a", name: "Class 10.mp4", mimeType: "video/mp4" }, { id: "b", name: "Class 2.m4a", mimeType: "audio/x-m4a" },
+      { id: "c", name: "Class 3.mp3", mimeType: "audio/mpeg" }, { id: "d", name: "notes.pdf", mimeType: "application/pdf" }, { id: "sub", name: "Old", mimeType: FOLDER },
+    ],
+    sub: [{ id: "e", name: "Talk.mov", mimeType: "video/quicktime" }],
+  };
+  const get = async (path, params) => path === "files" ? { files: inside[params.q.split("'")[1]] } : { id: "root", name: "Classes", mimeType: FOLDER };
+  const names = async (options) => (await listDriveFolder("root", { get, ...options })).files.map((f) => f.path);
+  assert.deepEqual(await names({}), ["Class 3.mp3"]);
+  assert.deepEqual(await names({ mp4: true }), ["Class 2.m4a", "Class 3.mp3", "Class 10.mp4", "Old / Talk.mov"]);
+});
+
+test("folder links are found inside pasted text and without https://", () => {
+  assert.equal(driveFolderId("  ijtima audio: https://drive.google.com/drive/folders/1nQWBXImnkzWZ8b7I__9VFtc4vg9_HdVc?usp=sharing "), "1nQWBXImnkzWZ8b7I__9VFtc4vg9_HdVc");
+  assert.equal(driveFolderId("drive.google.com/drive/folders/1nQWBXImnkzWZ8b7I__9VFtc4vg9_HdVc"), "1nQWBXImnkzWZ8b7I__9VFtc4vg9_HdVc");
+  assert.equal(driveFolderId("(https://drive.google.com/drive/mobile/folders/1AbCdEfGhIjKlmNO)."), "1AbCdEfGhIjKlmNO");
+  assert.equal(driveFolderId("https://drive.google.com/drive/folders/1AbCdEfGhIjKlmNO\nhttps://drive.google.com/drive/folders/2Other"), "1AbCdEfGhIjKlmNO");
+  assert.equal(driveFolderId(""), null);
 });
