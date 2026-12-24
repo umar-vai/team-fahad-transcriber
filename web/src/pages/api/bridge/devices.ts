@@ -18,11 +18,11 @@ async function pcDetail(workspaceId: string, id: string) {
   if (!device) throw new HttpError(404, "This PC was removed.");
   const totals = await env.DB.prepare(
     `SELECT COALESCE(SUM(status = 'done'), 0) AS done, COALESCE(SUM(status = 'failed'), 0) AS failed, COALESCE(SUM(CASE WHEN status = 'done' THEN words ELSE 0 END), 0) AS words
-       FROM bridge_files WHERE device_id = ?`,
+       FROM bridge_files WHERE device_id = ? AND COALESCE(source, '') != 'live'`,
   ).bind(id).first<any>();
   const days = await env.DB.prepare(
     `SELECT file_day AS day, COALESCE(SUM(status = 'done'), 0) AS done, COALESCE(SUM(status = 'failed'), 0) AS failed, COALESCE(SUM(CASE WHEN status = 'done' THEN words ELSE 0 END), 0) AS words
-       FROM bridge_files WHERE device_id = ? GROUP BY file_day ORDER BY file_day DESC LIMIT 30`,
+       FROM bridge_files WHERE device_id = ? AND COALESCE(source, '') != 'live' GROUP BY file_day ORDER BY file_day DESC LIMIT 30`,
   ).bind(id).all<any>();
   const files = await env.DB.prepare(
     `SELECT name, file_day, status, words, error, created_at, row_no, history_id FROM bridge_files WHERE device_id = ? ORDER BY created_at DESC LIMIT 300`,
@@ -45,9 +45,9 @@ export const GET: APIRoute = handler(async (context) => {
   const today = dayOf(Date.now());
   const devices = await env.DB.prepare(
     `SELECT d.id, d.name, d.created_at, d.last_seen_at, d.version, d.watch_folder, d.queue_size, d.current_file, d.last_error,
-       (SELECT COUNT(*) FROM bridge_files f WHERE f.device_id = d.id AND f.status = 'done') AS done,
-       (SELECT COUNT(*) FROM bridge_files f WHERE f.device_id = d.id AND f.status = 'failed') AS failed,
-       (SELECT COUNT(*) FROM bridge_files f WHERE f.device_id = d.id AND f.status = 'done' AND f.file_day = ?1) AS done_today,
+       (SELECT COUNT(*) FROM bridge_files f WHERE f.device_id = d.id AND COALESCE(f.source, '') != 'live' AND f.status = 'done') AS done,
+       (SELECT COUNT(*) FROM bridge_files f WHERE f.device_id = d.id AND COALESCE(f.source, '') != 'live' AND f.status = 'failed') AS failed,
+       (SELECT COUNT(*) FROM bridge_files f WHERE f.device_id = d.id AND COALESCE(f.source, '') != 'live' AND f.status = 'done' AND f.file_day = ?1) AS done_today,
        d.sheet_json
        FROM bridge_devices d WHERE d.kind = 'team' AND d.workspace_id = ?2 ORDER BY d.name COLLATE NOCASE`,
   )

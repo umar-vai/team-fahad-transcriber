@@ -143,7 +143,7 @@ function sendViaRelay(url: string, key: string, method: string, body: string | u
   return env.GEMINI_RELAY!.getByName(name, { locationHint: "enam" }).send(url, key, method, body, timeoutMs);
 }
 
-async function geminiFetch(key: string, path: string, body?: unknown, requestTimeoutMs?: number): Promise<any> {
+export async function geminiFetch(key: string, path: string, body?: unknown, requestTimeoutMs?: number): Promise<any> {
   const base = env.GEMINI_API_BASE || DEFAULT_API; // Overridable for local tests only.
   const url = `${base}/${path}`;
   const method = body === undefined ? "GET" : "POST";

@@ -106,13 +106,13 @@ const firstName = (Astro.locals.user?.name || "").split(" ")[0];
         </div>
 
         <div data-source-panel="live" class="stack hidden">
-          <p class="muted small-text">Speak into your microphone. Text appears every few seconds, after each short pause. Speaker labels are not available in live mode.</p>
+          <p class="muted small-text">Speak into your microphone. The words appear while you speak, and are corrected and formatted at each short pause. Speaker labels are not available in live mode. Shayari appears every few seconds.</p>
           <div class="row">
             <button class="btn" id="live-go" type="button"><Icon name="mic" />Start recording</button>
             <span id="live-state" class="muted"></span>
           </div>
           <div class="progress"><div id="live-level" class="live"></div></div>
-          <div class="transcript hidden" id="live-text"></div>
+          <div class="transcript hidden" id="live-text"><span></span><span class="live-interim"></span></div>
         </div>
       </div>
     </section>

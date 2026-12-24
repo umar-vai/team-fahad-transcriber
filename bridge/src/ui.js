@@ -2,13 +2,14 @@
  * The local page at http://127.0.0.1:47821 that the desktop app's window shows (only this PC can open it).
  * Join a team with a join code or sign in with Google, choose the folder, see what is happening.
  */
+import crypto from "node:crypto";
 import http from "node:http";
 import os from "node:os";
 import { spawn } from "node:child_process";
 import { Api } from "./api.js";
 import { log, recentLog } from "./log.js";
 import { VERSION } from "./paths.js";
-import { PAGE } from "./page.js";
+import { LIVE_ENGINE, PAGE } from "./page.js";
 
 export const GLASS_PLACES = { window: "Window background", side: "Side bar", cards: "Cards and panels", setup: "Connect screen", wallpaper: "Wallpaper cards" };
 
@@ -34,6 +35,8 @@ export function localHistory(store, { q, before } = {}) {
 
 export const UI_PORT = Number(process.env.BRIDGE_PORT) || 47821;
 const STARTED_AT = Date.now();
+/** The page says every few seconds that Live voice is on; after this long without a word it is taken as off. */
+const LIVE_ALIVE_MS = 90_000;
 
 /**
  * The folder picker. A hidden PowerShell cannot show a dialog in front of other windows by itself, so the dialog
@@ -88,6 +91,7 @@ export function startUi(bridge, store, { port = UI_PORT, updater = null, stats =
   pickFolder = pickFolder || browseFolder;
   /** The "Sign in with Google" request that is waiting for approval on the website. */
   let pendingLogin = null;
+  let liveSeenAt = 0;
   const api = new Api(store, VERSION);
   const allowedHosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
 
@@ -113,6 +117,7 @@ export function startUi(bridge, store, { port = UI_PORT, updater = null, stats =
     if (!allowedHosts.has(String(req.headers.host))) return send(res, 403, { error: "Not allowed." });
     const url = new URL(req.url, `http://${req.headers.host}`);
     if (req.method === "GET" && url.pathname === "/") return send(res, 200, PAGE, "text/html; charset=utf-8");
+    if (req.method === "GET" && url.pathname === "/live-engine.js") return send(res, 200, LIVE_ENGINE, "text/javascript; charset=utf-8");
     // The wallpaper page: photographed by Edge for the desktop, and shown as a preview in the window.
     if (req.method === "GET" && url.pathname === "/wallpaper" && wallpaper) return send(res, 200, wallpaper.html({ theme: url.searchParams.get("theme") || undefined, glass: url.searchParams.has("glass") ? url.searchParams.get("glass") === "1" : undefined }), "text/html; charset=utf-8");
     if (req.method === "GET" && url.pathname === "/api/status") {
@@ -283,6 +288,26 @@ export function startUi(bridge, store, { port = UI_PORT, updater = null, stats =
         await stats?.refresh({ force: true }).catch(() => {});
         return send(res, 200, await wallpaper.apply());
       }
+      if (url.pathname === "/api/live/active") {
+        liveSeenAt = body.on ? Date.now() : 0;
+        return send(res, 200, { ok: true });
+      }
+      if (url.pathname === "/api/live/token") return send(res, 200, await api.live(Number(body.attempt) || 0));
+      // Only when streaming does not work: a short WAV piece, transcribed like a piece of a file.
+      if (url.pathname === "/api/live/piece") {
+        const wav = Buffer.from(String(body.wav || ""), "base64");
+        const query = { duration: String(Number(body.duration) || 0), ...(body.language ? { language: String(body.language) } : {}) };
+        return send(res, 200, await api.piece(wav, "audio/wav", query));
+      }
+      if (url.pathname === "/api/live/save") {
+        const transcript = String(body.transcript || "").trim();
+        if (!transcript) return send(res, 400, { error: "There is no text to save." });
+        const duration = Number(body.duration) || 0;
+        // The page keeps the id, so saving again after a lost answer cannot make a second copy.
+        const fingerprint = /^[a-f0-9]{32}$/.test(String(body.id)) ? String(body.id) : crypto.randomBytes(16).toString("hex");
+        const name = String(body.name || "").trim().slice(0, 100) || "Live voice";
+        return send(res, 200, await api.complete({ fingerprint, name, mtimeMs: Date.now(), duration, source: "live", pieces: [{ offset: 0, duration, transcript, segments: [] }] }));
+      }
       if (url.pathname === "/api/recorder" && recorder) return send(res, 200, recorder.update(body));
       if (url.pathname === "/api/recorder/command" && recorder) {
         recorder.command(String(body.cmd || ""));
@@ -306,6 +331,8 @@ export function startUi(bridge, store, { port = UI_PORT, updater = null, stats =
   });
   return new Promise((resolve, reject) => {
     server.once("error", reject);
+    /** True while Live voice is on in the window, so an update does not cut it off. */
+    server.liveActive = () => Date.now() - liveSeenAt < LIVE_ALIVE_MS;
     server.listen(port, "127.0.0.1", () => resolve(server));
   });
 }

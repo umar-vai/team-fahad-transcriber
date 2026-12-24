@@ -1,5 +1,6 @@
 /** Main page controller: files, links and live voice. */
-import { decodeMp4ToMono, decodeToMono, encodeWav, isMp4, hasSound, LiveRecorder, PIECE_SECONDS, splitIntoPieces, type Piece } from "./audio";
+import { decodeMp4ToMono, decodeToMono, encodeWav, isMp4, hasSound, PIECE_SECONDS, PieceCutter, splitIntoPieces, type Piece } from "./audio";
+import { LiveTranscriber, openMic, RATE, type LiveSession } from "./live-engine.js";
 import { makeDocx, makeZip, download, mergePieces, safeName, scrollMode, speakerTranscript, toSrt, toVtt, type PieceResult, type Result, type Segment } from "./format";
 import { initResults, refreshResult, showResult } from "./results";
 import { inferBanglaLanguage } from "../lib/transcription-quality";
@@ -601,103 +602,205 @@ async function startFolder(): Promise<void> {
 
 // ---------- Live voice ----------
 
-let recorder: LiveRecorder | null = null;
-let liveResults: PieceResult[] = [];
-let livePending: Promise<void>[] = [];
+/** One live recording. The text is streamed while the person speaks; pieces are the way out when that is not possible. */
+interface LiveRecording {
+  /** The settings when recording started: changing the page's settings later does not change this recording. */
+  settings: Settings;
+  mic?: { stop(): Promise<void> };
+  stream: LiveTranscriber | null;
+  cutter: PieceCutter | null;
+  pieces: PieceResult[];
+  pending: Promise<void>[];
+  missed: number;
+  detected: string | null;
+  samples: number;
+  level: number;
+}
+
+let recorder: LiveRecording | null = null;
 let liveTimer = 0;
-/** The settings when recording started: changing the page's settings later does not change this recording. */
-let liveSettings: Settings;
-let liveMissed = 0;
 /** The start label with its icon, to put back after recording. */
 let liveLabel = "";
 
 /** Place a .live progress bar at a fraction (0 to 1). */
 const slide = (fraction: number) => `translateX(${Math.round(Math.min(1, Math.max(0, fraction)) * 100) - 100}%)`;
 
-function renderLive(): void {
-  const box = $("live-text");
+/** A live connection prepared before it is needed, so the first words appear sooner. Good for one recording. */
+let prepared: { key: string; session: Promise<LiveSession & { openBefore: number }> } | null = null;
+
+const liveMode = (s: Settings): Settings => ({ ...s, mode: s.mode === "detailed" ? "verbatim" : s.mode });
+const liveKey = (s: Settings) => JSON.stringify([s.mode, s.language, s.vocab]);
+
+async function askLiveSession(s: Settings, attempt: number): Promise<LiveSession & { openBefore: number }> {
+  const response = await fetch("/api/live", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ mode: s.mode, language: s.language, vocab: s.vocab, attempt }),
+    signal: AbortSignal.timeout(12_000),
+  });
+  const data = (await response.json().catch(() => ({}))) as any;
+  if (response.ok) return data;
+  // Out of minutes or signed out: trying again cannot help.
+  throw Object.assign(new Error(data.error || `Error ${response.status}`), { fatal: response.status < 500 && ![408, 429].includes(response.status) });
+}
+
+/** Called when the Live voice tab is open: gets the connection ready before the button is pressed. */
+function prepareLive(): void {
+  if (recorder || document.querySelector('[data-source="live"]')?.getAttribute("aria-selected") !== "true") return;
+  const s = liveMode(settings());
+  if (s.mode === "shayari" || prepared?.key === liveKey(s)) return;
+  const session = askLiveSession(s, 0);
+  prepared = { key: liveKey(s), session };
+  // A problem is shown when recording starts, not while the person only looks at the page.
+  session.catch(() => {
+    if (prepared?.session === session) prepared = null;
+  });
+}
+
+async function liveSession(s: Settings, attempt: number): Promise<LiveSession> {
+  const ready = prepared;
+  prepared = null;
+  if (ready && attempt === 0 && ready.key === liveKey(s)) {
+    const session = await ready.session.catch(() => null);
+    if (session && session.openBefore > Date.now() + 15_000) return session;
+  }
+  return askLiveSession(s, attempt);
+}
+
+/** Shows the text. The words still being spoken are lighter, because they may change. */
+function renderLive(live: LiveRecording): void {
+  const box = $("live-text") as HTMLElement;
   box.classList.remove("hidden");
-  const ordered = [...liveResults].sort((a, b) => a.offset - b.offset);
-  const text = ordered.some((r) => r.shayari)
+  // Follow the text, unless the person scrolled up to read.
+  const follow = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
+  const ordered = [...live.pieces].sort((a, b) => a.offset - b.offset);
+  const pieces = ordered.some((r) => r.shayari)
     ? formatShayari(mergeShayari(ordered.map((r) => r.shayari)))
     : ordered.map((r) => r.transcript).filter(Boolean).join(" ");
-  box.textContent = text || "Listening…";
-  box.scrollTop = box.scrollHeight;
+  const final = [live.stream?.final, pieces].filter(Boolean).join("\n\n");
+  const interim = live.stream?.interim || "";
+  const [finalNode, interimNode] = box.children as unknown as HTMLElement[];
+  const shown = final || interim ? final : "Listening…";
+  if (finalNode.textContent !== shown) finalNode.textContent = shown;
+  interimNode.textContent = interim && final ? ` ${interim}` : interim;
+  if (follow) box.scrollTop = box.scrollHeight;
+}
+
+function transcribeLivePiece(live: LiveRecording, piece: Piece): void {
+  const s = live.settings;
+  const chosen = live.detected ? { ...s, language: live.detected } : s;
+  const task = withRetry(() => transcribeWav(piece, chosen))
+    .then((result) => {
+      if (s.language === "Auto detect / mixed language" && s.mode !== "shayari" && !live.detected) live.detected = inferBanglaLanguage(result.transcript);
+      live.pieces.push(result);
+      renderLive(live);
+    })
+    .catch((error) => {
+      // Mark the gap, so a missing sentence is never mistaken for silence.
+      live.missed++;
+      live.pieces.push({ offset: piece.offset, duration: piece.duration, transcript: s.mode === "shayari" ? "" : "[missing part]", segments: [] });
+      renderLive(live);
+      showError(error instanceof Error ? error.message : String(error));
+    });
+  live.pending.push(task);
+}
+
+async function startLive(button: HTMLButtonElement): Promise<void> {
+  clearError();
+  const live: LiveRecording = {
+    settings: liveMode(settings()), stream: null, cutter: null, pieces: [], pending: [], missed: 0, detected: null, samples: 0, level: 0,
+  };
+  recorder = live;
+  renderLive(live);
+  const shayari = live.settings.mode === "shayari";
+  const useCutter = (startSeconds: number) => (live.cutter = new PieceCutter((piece) => transcribeLivePiece(live, piece), startSeconds));
+  button.disabled = true;
+  if (shayari) {
+    useCutter(0);
+    // Ask first: nobody should speak for ten minutes and then hear that the month's minutes are used up.
+    const account: any = await fetch("/api/account").then((r) => (r.ok ? r.json() : null)).catch(() => null);
+    if (account?.problem) {
+      recorder = null;
+      button.disabled = false;
+      return showError(account.problem);
+    }
+  }
+  if (!shayari) {
+    // The connection opens together with the microphone. What is said before it is ready is kept and sent right after.
+    live.stream = new LiveTranscriber({
+      getSession: (attempt) => liveSession(live.settings, attempt),
+      onText: () => renderLive(live),
+      // Streaming does not work here (a blocked connection, for example): send short pieces instead.
+      onFallback: (samples, reason) => {
+        console.warn("Live streaming is not available, sending short pieces instead:", reason.message);
+        useCutter((live.samples - samples.length) / RATE).pushRecorded(samples);
+      },
+      onProblem: (error) => {
+        showError(error.message);
+        if (recorder === live && live.mic) void toggleLive();
+      },
+    });
+  }
+  try {
+    live.mic = await openMic((samples, peak) => {
+      live.samples += samples.length;
+      live.level = peak;
+      if (live.cutter) live.cutter.push(samples, peak);
+      else live.stream?.push(samples);
+    });
+  } catch {
+    live.stream?.abort();
+    recorder = null;
+    button.disabled = false;
+    return showError("Microphone access was blocked. Allow the microphone in your browser and try again.");
+  }
+  if (live.stream?.failed) {
+    // Out of minutes, for example: the message is already shown.
+    recorder = null;
+    button.disabled = false;
+    return live.mic.stop();
+  }
+  button.disabled = false;
+  refreshButtons();
+  liveLabel = button.innerHTML;
+  button.textContent = "Stop recording";
+  liveTimer = window.setInterval(() => {
+    const seconds = Math.floor(live.samples / RATE);
+    $("live-state").innerHTML = `<span class="live-dot"></span> Recording ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+    $("live-level").style.transform = slide(live.level * 1.4);
+  }, 150);
 }
 
 async function toggleLive(): Promise<void> {
   const button = $("live-go") as HTMLButtonElement;
-  if (!recorder) {
-    clearError();
-    // Ask first: nobody should speak for ten minutes and then hear that the month's minutes are used up.
-    button.disabled = true;
-    const account: any = await fetch("/api/account").then((r) => (r.ok ? r.json() : null)).catch(() => null);
-    button.disabled = false;
-    if (recorder) return;
-    if (account?.problem) return showError(account.problem);
-    const s = settings();
-    const chosenLive: Settings = { ...s, mode: s.mode === "detailed" ? "verbatim" : s.mode };
-    liveSettings = chosenLive;
-    liveMissed = 0;
-    let detectedLiveLanguage: string | null = null;
-    liveResults = [];
-    livePending = [];
-    recorder = new LiveRecorder((piece) => {
-      const chosen = detectedLiveLanguage ? { ...chosenLive, language: detectedLiveLanguage } : chosenLive;
-      const task = withRetry(() => transcribeWav(piece, chosen))
-        .then((result) => {
-          if (chosenLive.language === "Auto detect / mixed language" && chosenLive.mode !== "shayari" && !detectedLiveLanguage) {
-            detectedLiveLanguage = inferBanglaLanguage(result.transcript);
-          }
-          liveResults.push(result);
-          renderLive();
-        })
-        .catch((error) => {
-          // Mark the gap, so a missing sentence is never mistaken for silence.
-          liveMissed++;
-          liveResults.push({ offset: piece.offset, duration: piece.duration, transcript: chosenLive.mode === "shayari" ? "" : "[missing part]", segments: [] });
-          renderLive();
-          showError(error instanceof Error ? error.message : String(error));
-        });
-      livePending.push(task);
-    });
-    try {
-      await recorder.start();
-    } catch (error) {
-      recorder = null;
-      showError("Microphone access was blocked. Allow the microphone in your browser and try again.");
-      return;
-    }
-    refreshButtons();
-    liveLabel = button.innerHTML;
-    button.textContent = "Stop recording";
-    renderLive();
-    liveTimer = window.setInterval(() => {
-      if (!recorder) return;
-      const seconds = Math.floor(recorder.elapsed);
-      $("live-state").innerHTML = `<span class="live-dot"></span> Recording ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
-      $("live-level").style.transform = slide(recorder.level * 1.4);
-    }, 150);
-    return;
-  }
-  const active = recorder;
+  if (!recorder) return startLive(button);
+  const live = recorder;
+  if (!live.mic) return;
   recorder = null;
   clearInterval(liveTimer);
   button.disabled = true;
-  await active.stop();
   $("live-state").textContent = "Finishing…";
   $("live-level").style.transform = slide(0);
-  await Promise.allSettled(livePending);
+  await live.mic.stop();
+  const text = live.stream ? await live.stream.finish() : "";
+  live.cutter?.flush();
+  await Promise.allSettled(live.pending);
   button.disabled = false;
   button.innerHTML = liveLabel;
   $("live-state").textContent = "";
   refreshButtons();
-  const s = liveSettings;
+  const s = live.settings;
+  const duration = live.samples / RATE;
+  const pieces = live.missed && live.missed === live.pieces.length ? [] : live.pieces;
+  const streamed: PieceResult[] = text ? [{ offset: 0, duration: pieces.length ? Math.min(...pieces.map((p) => p.offset)) : duration, transcript: text, segments: [] }] : [];
   const stamp = new Date().toLocaleString();
-  const result = await finish(liveMissed && liveMissed === liveResults.length ? [] : liveResults, { title: `Live voice ${stamp}`, sourceType: "live", duration: active.elapsed, mode: s.mode }, s);
-  viewResult(result);
-  if (!result.transcript.trim()) showError(liveMissed ? "This recording could not be transcribed. Check your internet connection and try again." : "No speech was found in this recording.");
-  else if (liveMissed) showError(`${liveMissed === 1 ? "One part" : `${liveMissed} parts`} of this recording could not be transcribed. The text shows [missing part] there.`);
+  const result = await finish([...streamed, ...pieces], { title: `Live voice ${stamp}`, sourceType: "live", duration, mode: s.mode }, s);
+  prepareLive();
+  if (result.transcript.trim()) {
+    viewResult(result);
+    if (live.missed) showError(`${live.missed === 1 ? "One part" : `${live.missed} parts`} of this recording could not be transcribed. The text shows [missing part] there.`);
+  } else if (live.missed) showError("This recording could not be transcribed. Check your internet connection and try again.");
+  else if (!live.stream?.failed) showError("No speech was found in this recording.");
 }
 
 // ---------- Batch queue ----------
@@ -903,6 +1006,7 @@ export function initTranscriber(): void {
     button.addEventListener("click", () => {
       document.querySelectorAll<HTMLButtonElement>("[data-source]").forEach((b) => b.setAttribute("aria-selected", String(b === button)));
       document.querySelectorAll<HTMLElement>("[data-source-panel]").forEach((p) => p.classList.toggle("hidden", p.dataset.sourcePanel !== button.dataset.source));
+      prepareLive();
       // Folders have their own style choice (Smart clean or timed subtitles).
       ($("mode") as HTMLElement).closest("label")?.classList.toggle("hidden", button.dataset.source === "folder");
     }),
@@ -969,6 +1073,7 @@ export function initTranscriber(): void {
     renderQueue();
   });
   $("live-go").addEventListener("click", () => toggleLive());
+  for (const id of ["mode", "language", "vocab"]) $(id).addEventListener("change", prepareLive);
   $("folder-go").addEventListener("click", () => startFolder());
   $("folder-link").addEventListener("keydown", (event: KeyboardEvent) => {
     if (event.key === "Enter") {

@@ -452,6 +452,7 @@ a.list-item:active { background: var(--surface-3); }
 
 /* Results */
 .transcript { white-space: pre-wrap; background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px max(18px, 100% - 78ch) 16px 18px; max-height: 560px; overflow: auto; overscroll-behavior: contain; line-height: 1.75; font-size: 15px; }
+.live-interim { color: var(--muted); }
 .segments { display: grid; gap: 1px; max-height: 560px; overflow: auto; overscroll-behavior: contain; border: 1px solid var(--line); border-radius: var(--radius); padding: 6px; }
 .segment { display: grid; grid-template-columns: 96px 1fr; gap: 12px; padding: 8px 10px; border-radius: 7px; line-height: 1.6; }
 @media (hover: hover) and (pointer: fine) { .segment:hover { background: var(--surface-2); } }

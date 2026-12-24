@@ -82,7 +82,7 @@ function createWindow(joinCode) {
     autoHideMenuBar: true,
     backgroundColor: windowGlass() ? "#00000000" : solidColor(),
     ...(windowGlass() ? { backgroundMaterial: "acrylic" } : {}),
-    webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false },
+    webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false, backgroundThrottling: false },
   });
   win.removeMenu();
   // Web links open in the person's browser, never inside the app.

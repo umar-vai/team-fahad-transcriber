@@ -386,3 +386,23 @@ test("a PC sees its own history with file names, status and full transcripts, an
   await assert.rejects(() => deviceFile(one, info(4).fingerprint), /not in this computer's history/);
   await assert.rejects(() => deviceFile(two, info(1).fingerprint), /not in this computer's history/);
 });
+
+test("live voice from a PC is saved to History, without a sheet row, a score or a place in the numbers", async () => {
+  const d1 = setup();
+  await pairDevice();
+  const device = d1.db.prepare("SELECT * FROM bridge_devices").get();
+  await completeFile(device, { ...info(1), duration: 120, pieces: pieces("a call") });
+  const live = { ...info(2), name: "Live voice 17 Nov", duration: 30, source: "live", pieces: pieces("লাইভ কথা") };
+  assert.equal((await completeFile(device, live)).ok, true);
+  assert.equal((await completeFile(device, live)).duplicate, true, "saving again makes no copy");
+  await completeFile(device, { ...info(3), duration: 60, pieces: pieces("another call") });
+
+  const rows = d1.db.prepare("SELECT source, row_no, sheet_done, score_state FROM bridge_files ORDER BY created_at, fingerprint").all();
+  const liveRow = rows.find((r) => r.source === "live");
+  assert.deepEqual({ ...liveRow }, { source: "live", row_no: 0, sheet_done: 1, score_state: "skip" });
+  assert.deepEqual(rows.filter((r) => r.source !== "live").map((r) => r.row_no), [1, 2], "sheet rows stay without gaps");
+  assert.equal((await deviceFile(device, live.fingerprint)).transcript, "লাইভ কথা");
+  const { teamStats, lastDays } = await import("../src/lib/analytics.ts");
+  assert.equal((await teamStats("team-fahad", lastDays(7))).totals.done, 2);
+  await assert.rejects(() => completeFile(device, { ...info(4), source: "live", pieces: pieces(" ") }), /No speech/);
+});

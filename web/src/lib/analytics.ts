@@ -59,6 +59,9 @@ export interface Totals {
   overall: number | null;
 }
 
+/** Live voice (dictation) is not a call: it never counts in the numbers, scores or ranks. */
+const notLive = (p = "") => `COALESCE(${p}source, '') != 'live'`;
+
 const aggSql = (p = "") => `COALESCE(SUM(${p}status = 'done'), 0) AS done,
   COALESCE(SUM(${p}status = 'failed'), 0) AS failed,
   COALESCE(SUM(CASE WHEN ${p}status = 'done' AND ${p}media_kind = 'video' THEN 1 ELSE 0 END), 0) AS video,
@@ -151,7 +154,7 @@ export async function teamStats(workspaceId: string, range: Range, now = Date.no
   const agg = (
     await env.DB.prepare(
       `SELECT device_id, ${AGG_SQL} FROM bridge_files
-        WHERE device_id IN (SELECT id FROM bridge_devices WHERE kind = 'team' AND workspace_id = ?) AND created_at >= ? AND created_at < ?
+        WHERE device_id IN (SELECT id FROM bridge_devices WHERE kind = 'team' AND workspace_id = ?) AND ${notLive()} AND created_at >= ? AND created_at < ?
         GROUP BY device_id`,
     ).bind(workspaceId, range.start, range.end).all<any>()
   ).results;
@@ -173,7 +176,7 @@ export async function teamStats(workspaceId: string, range: Range, now = Date.no
     await env.DB.prepare(
       `SELECT ${DAY_SQL} AS day, COALESCE(SUM(status = 'done'), 0) AS done, COALESCE(SUM(status = 'failed'), 0) AS failed,
           COALESCE(SUM(CASE WHEN status = 'done' THEN duration ELSE 0 END), 0) AS seconds, AVG(score_overall) AS overall
-        FROM bridge_files WHERE device_id IN (SELECT id FROM bridge_devices WHERE kind = 'team' AND workspace_id = ?) AND created_at >= ? AND created_at < ?
+        FROM bridge_files WHERE device_id IN (SELECT id FROM bridge_devices WHERE kind = 'team' AND workspace_id = ?) AND ${notLive()} AND created_at >= ? AND created_at < ?
         GROUP BY day ORDER BY day`,
     ).bind(workspaceId, range.start, range.end).all<any>()
   ).results;
@@ -202,20 +205,20 @@ function fillDays(range: Range, rows: any[]) {
 /** One PC in a range: totals, numbers per day and its files with their scores. */
 export async function deviceDetail(deviceId: string, range: Range) {
   const totals = totalsOf(
-    await env.DB.prepare(`SELECT ${AGG_SQL} FROM bridge_files WHERE device_id = ? AND created_at >= ? AND created_at < ?`).bind(deviceId, range.start, range.end).first<any>(),
+    await env.DB.prepare(`SELECT ${AGG_SQL} FROM bridge_files WHERE device_id = ? AND ${notLive()} AND created_at >= ? AND created_at < ?`).bind(deviceId, range.start, range.end).first<any>(),
   );
   const daily = (
     await env.DB.prepare(
       `SELECT ${DAY_SQL} AS day, COALESCE(SUM(status = 'done'), 0) AS done, COALESCE(SUM(status = 'failed'), 0) AS failed,
           COALESCE(SUM(CASE WHEN status = 'done' THEN duration ELSE 0 END), 0) AS seconds, AVG(score_overall) AS overall
-        FROM bridge_files WHERE device_id = ? AND created_at >= ? AND created_at < ? GROUP BY day ORDER BY day`,
+        FROM bridge_files WHERE device_id = ? AND ${notLive()} AND created_at >= ? AND created_at < ? GROUP BY day ORDER BY day`,
     ).bind(deviceId, range.start, range.end).all<any>()
   ).results;
   const files = (
     await env.DB.prepare(
       `SELECT name, file_day, status, words, duration, media_kind, source, error, created_at, history_id,
           score_fluency, score_proficiency, score_professional, score_overall, score_note, score_state
-        FROM bridge_files WHERE device_id = ? AND created_at >= ? AND created_at < ? ORDER BY created_at DESC LIMIT 300`,
+        FROM bridge_files WHERE device_id = ? AND ${notLive()} AND created_at >= ? AND created_at < ? ORDER BY created_at DESC LIMIT 300`,
     ).bind(deviceId, range.start, range.end).all<any>()
   ).results;
   return { range: { from: range.from, to: range.to, days: range.days }, totals, daily: fillDays(range, daily), files };
@@ -253,7 +256,7 @@ export async function myStats(device: { id: string; name: string; kind: string; 
       teamTotals = stats.totals;
     } else {
       totals = totalsOf(
-        await env.DB.prepare(`SELECT ${AGG_SQL} FROM bridge_files WHERE device_id = ? AND created_at >= ? AND created_at < ?`).bind(device.id, range.start, range.end).first<any>(),
+        await env.DB.prepare(`SELECT ${AGG_SQL} FROM bridge_files WHERE device_id = ? AND ${notLive()} AND created_at >= ? AND created_at < ?`).bind(device.id, range.start, range.end).first<any>(),
       );
     }
     periods.push({ key: period.key, label: period.label, from: range.from, to: range.to, totals, rank, rankScore, teamSize, teamTotals });
@@ -283,7 +286,7 @@ export async function adminUsage(range: Range, now = Date.now()) {
     await env.DB.prepare(
       `SELECT d.workspace_id AS workspace_id, ${aggSql("f.")}
         FROM bridge_files f JOIN bridge_devices d ON d.id = f.device_id
-        WHERE d.kind = 'team' AND f.created_at >= ? AND f.created_at < ? GROUP BY d.workspace_id`,
+        WHERE d.kind = 'team' AND ${notLive("f.")} AND f.created_at >= ? AND f.created_at < ? GROUP BY d.workspace_id`,
     ).bind(range.start, range.end).all<any>()
   ).results;
   const all = (
