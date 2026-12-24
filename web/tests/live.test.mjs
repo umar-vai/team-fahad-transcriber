@@ -2,8 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { env } from "./stubs/cloudflare-workers.mjs";
-import { breakLists, downsampler, joinParts, joinText, layout, LiveTranscriber, openPhrase, toBase64, toPcm16 } from "../src/scripts/live-engine.js";
+import { downsampler, formatParts, joinParts, joinText, LiveTranscriber, openPhrase, toBase64, toPcm16 } from "../src/scripts/live-engine.js";
 import { createLiveSession, liveSetup, readLiveOptions } from "../src/lib/live.ts";
+import { formatLiveText, sameWords } from "../src/lib/live-format.ts";
 import { PieceCutter } from "../src/scripts/audio.ts";
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -18,7 +19,7 @@ const LOUD = (steps = 1) => new Float32Array(800 * steps).fill(0.3);
 const QUIET = (steps = 1) => new Float32Array(800 * steps);
 
 /** A pretend Gemini. Tests decide what each connection answers. */
-function gemini({ smart = true, autoReady = true, limits = {}, getSession, ...options } = {}) {
+function gemini({ format: neat = true, autoReady = true, limits = {}, getSession, formatter, ...options } = {}) {
   const sockets = [];
   class FakeSocket {
     constructor(url) {
@@ -64,11 +65,12 @@ function gemini({ smart = true, autoReady = true, limits = {}, getSession, ...op
   const live = new LiveTranscriber({
     getSession: async (attempt) => {
       attempts.push(attempt);
-      return getSession ? getSession(attempt) : { url: "wss://test", setup: { model: "m" }, smart };
+      return getSession ? getSession(attempt) : { url: "wss://test", setup: { model: "m" }, format: neat };
     },
     onText: (t) => seen.push(t),
     WebSocketImpl: FakeSocket,
     limits: { finishMs: 400, silentMs: 120, openMs: 300, retryMs: [0], ...limits },
+    format: formatter,
     ...options,
   });
   return { live, sockets, attempts, seen };
@@ -87,7 +89,7 @@ test("speech before the connection is ready is kept and sent in order, setup fir
   live.abort();
 });
 
-test("smart text replaces the text at each pause; unfinished words are kept apart", async () => {
+test("finished text is added at each pause; unfinished words are kept apart", async () => {
   const { live, sockets } = gemini();
   live.push(LOUD(2));
   await until(() => sockets[0]?.steps === 2);
@@ -97,15 +99,15 @@ test("smart text replaces the text at each pause; unfinished words are kept apar
   sockets[0].final("আমি কাল যাব।");
   await until(() => live.final === "আমি কাল যাব।");
   assert.equal(live.interim, "");
-  sockets[0].interim("আমি কাল যাব। না পরশু");
+  sockets[0].interim("না পরশু");
   await until(() => live.interim === "না পরশু");
-  sockets[0].final("আমি পরশু যাব।");
-  await until(() => live.final === "আমি পরশু যাব।");
+  sockets[0].final("না, পরশু যাব।");
+  await until(() => live.final === "আমি কাল যাব। না, পরশু যাব।");
   live.abort();
 });
 
 test("exact text is added part by part", async () => {
-  const { live, sockets } = gemini({ smart: false });
+  const { live, sockets } = gemini();
   await until(() => sockets[0]?.sent.length === 1);
   sockets[0].final("Hello there");
   sockets[0].final(", my friend.");
@@ -182,7 +184,7 @@ test("a connection that drops while finishing is replaced, so the end is not los
 });
 
 test("a new connection takes over in a pause, and a late final text of the old one lands in its place", async () => {
-  const { live, sockets } = gemini({ limits: { smartSoft: 1, finishMs: 1500 } });
+  const { live, sockets } = gemini({ limits: { soft: 1, finishMs: 1500 } });
   await until(() => sockets[0]?.sent.length === 1);
   await sleep(10);
   live.push(LOUD(25));
@@ -263,6 +265,7 @@ test("helpers: joining, phrases, samples", () => {
   assert.equal(joinText("আমি", "ভালো।"), "আমি ভালো।");
   assert.equal(joinText("ভালো", "।"), "ভালো।");
   assert.equal(joinParts(["One.", "Two and", "three."]), "One.\n\nTwo and three.");
+  assert.equal(joinParts(["1. a\n2. b", "Next."]), "1. a\n2. b\n\nNext.");
   const loud = { loud: true };
   const quiet = { loud: false };
   const many = (step, n) => Array.from({ length: n }, () => step);
@@ -309,8 +312,9 @@ test("the server makes a locked single-use token and never gives out the key", a
     const body = calls[1].body;
     assert.equal(body.uses, 1);
     assert.deepEqual(body.bidiGenerateContentSetup, session.setup);
-    assert.deepEqual(session.setup.inputAudioTranscription, { mode: "SMART", languageCodes: ["bn-BD"], customVocabulary: ["TEAMCRIBER", "Fahad"] });
-    assert.equal(session.smart, true);
+    assert.deepEqual(session.setup.inputAudioTranscription, { mode: "VERBATIM", languageCodes: ["bn-BD"], customVocabulary: ["TEAMCRIBER", "Fahad"] });
+    assert.equal(session.format, true);
+    assert.equal(session.smart, false, "older apps would replace the text otherwise");
     assert.match(session.url, /^wss:\/\/generativelanguage\.googleapis\.com\/ws\/.*BidiGenerateContentConstrained\?access_token=auth_tokens%2Fabc$/);
     assert.ok(!JSON.stringify(session).includes("key-"));
 
@@ -340,27 +344,124 @@ test("the Bridge app has an exact copy of the engine", () => {
   assert.equal(read("../../bridge/src/live-engine.js"), read("../src/scripts/live-engine.js"), "copy web/src/scripts/live-engine.js to bridge/src/live-engine.js");
 });
 
-test("a list that Gemini wrote on one line is put on separate lines, and the next sentence starts below it", async () => {
-  // The answers of the real model to a list spoken with pauses (2026-12-24).
-  const intro = "আজকের মিটিংয়ে তিনটা বিষয় আছে।";
-  const list = `${intro} ১. নতুন ওয়েবসাইটের ডিজাইন ২. ফেসবুক অ্যাডের বাজেট ৩. ক্লায়েন্টের পেমেন্ট`;
-  const { live, sockets } = gemini();
+test("smart text is formatted at a pause and once more after stopping", async () => {
+  const asked = [];
+  const { live, sockets } = gemini({
+    limits: { formatEveryMs: 60_000 },
+    formatter: async (text) => {
+      asked.push(text);
+      return text.replace("হ্যালো হ্যালো", "হ্যালো, হ্যালো।").replace("সবাইর", "সবার");
+    },
+  });
   await until(() => sockets[0]?.sent.length === 1);
-  const say = async (interim, final) => {
-    sockets[0].interim(interim);
-    sockets[0].final(final);
-    await until(() => live.connections[0].raw === final);
-  };
-  await say(intro, intro);
-  await say("এক নম্বর হচ্ছে নতুন ওয়েবসাইটের ডিজাইন, তিন নম্বর হচ্ছে ক্লায়েন্টের পেমেন্ট।", list);
-  await say("সবাই আপডেট দেবেন প্লিজ।", `${list} সবাই আপডেট দেবেন প্লিজ।`);
-  assert.equal(live.final, `${intro}\n১. নতুন ওয়েবসাইটের ডিজাইন\n২. ফেসবুক অ্যাডের বাজেট\n৩. ক্লায়েন্টের পেমেন্ট\n\nসবাই আপডেট দেবেন প্লিজ।`);
+  live.push(LOUD(2));
+  sockets[0].final("হ্যালো হ্যালো তোমরা কেমন আছো?");
+  await until(() => live.final === "হ্যালো, হ্যালো। তোমরা কেমন আছো?");
+  sockets[0].interim("সবাইর কাছে");
+  await until(() => live.interim);
+  assert.equal(live.text, "হ্যালো, হ্যালো। তোমরা কেমন আছো? সবাইর কাছে", "words said since are shown as they are");
+  sockets[0].final("সবাইর কাছে যাও।");
+  await until(() => live.final.endsWith("যাও।"));
+  assert.equal(asked.length, 1, "not again before formatEveryMs has passed");
+  assert.equal(await live.finish(), "হ্যালো, হ্যালো। তোমরা কেমন আছো? সবার কাছে যাও।");
+  assert.equal(asked.at(-1), "হ্যালো হ্যালো তোমরা কেমন আছো? সবাইর কাছে যাও।", "always starts from the heard text");
+});
+
+test("formatting that fails or hangs never loses text or delays stopping for long", async () => {
+  for (const format of [async () => { throw new Error("busy"); }, () => new Promise(() => {}), async () => ""]) {
+    const { live, sockets } = gemini({ limits: { formatMs: 60 }, formatter: format });
+    await until(() => sockets[0]?.sent.length === 1);
+    live.push(LOUD(2));
+    sockets[0].final("one two");
+    await until(() => live.final);
+    const started = Date.now();
+    assert.equal(await live.finish(), "one two");
+    assert.ok(Date.now() - started < 1500);
+  }
+});
+
+test("exact verbatim text is not formatted", async () => {
+  let asked = 0;
+  const { live, sockets } = gemini({ format: false, formatter: async (t) => (asked++, t) });
+  await until(() => sockets[0]?.sent.length === 1);
+  live.push(LOUD(2));
+  sockets[0].final("um one two");
+  await until(() => live.final);
+  assert.equal(await live.finish(), "um one two");
+  assert.equal(asked, 0);
+});
+
+test("long text is formatted in parts that stay the same while text is added", () => {
+  const sentence = "এটা একটা মোটামুটি লম্বা বাক্য যেটা দিয়ে পরীক্ষা করা হচ্ছে। ";
+  const text = sentence.repeat(60).trim();
+  const parts = formatParts(text);
+  assert.ok(parts.length > 2 && parts.every((p) => p.endsWith("।")));
+  assert.equal(parts.join(" "), text);
+  assert.deepEqual(formatParts(`${text} ${sentence.trim()}`).slice(0, parts.length - 1), parts.slice(0, -1));
+  assert.deepEqual(formatParts("ছোট লেখা।"), ["ছোট লেখা।"]);
+  const list = `Intro.\n${Array.from({ length: 9 }, (_, i) => `${i + 1}. item number`).join("\n")}\n\nEnd.`;
+  assert.equal(formatParts(list, 40).filter((p) => /^\d/.test(p)).length, 0, "a list is not cut");
+});
+
+test("the word check accepts formatting and refuses answers and cuts", () => {
+  const said = "হ্যালো হ্যালো হ্যালো তোমরা কি ভালো আছো নি সবাইর কাছে জামা কাপড় বিক্রি করা চরা মূল্যে";
+  assert.ok(sameWords(said, "হ্যালো, হ্যালো, হ্যালো। তোমরা কি ভালো আছো নি? সবার কাছে জামাকাপড় বিক্রি করা চড়া মূল্যে।"));
+  assert.ok(!sameWords(said, "আমি ভালো আছি, ধন্যবাদ! আপনাকে কীভাবে সাহায্য করতে পারি বলুন তো আজকে?"));
+  assert.ok(!sameWords(said, `${said} আমি ভালো আছি ধন্যবাদ আপনাকে কীভাবে সাহায্য করতে পারি`));
+  assert.ok(!sameWords(said, "হ্যালো।"));
+});
+
+test("the format request falls back to the next model and never fails", async () => {
+  const real = globalThis.fetch;
+  const before = env.GEMINI_API_KEYS;
+  env.GEMINI_API_KEYS = "format-key-1";
+  const models = [];
+  const reply = (text) => new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text }] } }] }));
+  try {
+    globalThis.fetch = async (url, init) => {
+      models.push(String(url).match(/models\/([^:]+)/)[1]);
+      assert.match(init.body, /<speech>/);
+      return models.length === 1 ? reply("Fine, thank you! How may I help you with that today, my friend?") : reply("Hello, how are you?");
+    };
+    assert.deepEqual(await formatLiveText("hello how are you"), { text: "Hello, how are you?", formatted: true });
+    assert.equal(new Set(models).size, 2);
+    globalThis.fetch = async () => new Response(JSON.stringify({ error: { message: "quota per day" } }), { status: 429 });
+    assert.deepEqual(await formatLiveText("hello how are you"), { text: "hello how are you", formatted: false });
+    await assert.rejects(formatLiveText("  "), /no text/);
+  } finally {
+    globalThis.fetch = real;
+    env.GEMINI_API_KEYS = before;
+  }
+});
+
+test("speech without a pause still gets its text, at a small gap between words", async () => {
+  const { live, sockets } = gemini({ limits: { phraseSteps: 20 } });
+  await until(() => sockets[0]?.sent.length === 1);
+  await sleep(10);
+  live.push(LOUD(30));
+  sockets[0].interim("so many words");
+  await until(() => live.interim);
+  assert.ok(!sockets[0].ended, "not inside a word");
+  live.push(QUIET(2));
+  assert.ok(sockets[0].ended);
+  live.push(LOUD(5));
+  sockets[0].final("So many words");
+  await until(() => live.final === "So many words");
+  sockets[0].drop();
+  await until(() => sockets[1]?.steps >= 5);
+  assert.equal(sockets[1].steps, 5, "after a loss only the audio since then is sent again");
   live.abort();
 });
 
-test("list layout leaves other text alone", () => {
-  for (const text of ["দাম ২. ৫০ টাকা", "Version 1. It works.", "On 1. May and 3. June", "One.\n1. a\n2. b\n\nTwo.", "Room 12. 13. 14. are free"]) assert.equal(breakLists(text), text);
-  assert.equal(breakLists("Do: 1. eat 2) sleep"), "Do:\n1. eat\n2) sleep");
-  assert.equal(layout("1. a 2. b 3. c", [9]), "1. a\n2. b\n3. c", "a pause between items is not the end of the list");
-  assert.equal(joinParts(["1. a\n2. b", "Next."], [true, true]), "1. a\n2. b\n\nNext.");
+test("words heard before a connection was lost are kept when the new one does not get through them in time", async () => {
+  const { live, sockets } = gemini({ limits: { finishMs: 250 } });
+  live.push(LOUD(6));
+  await until(() => sockets[0]?.steps === 6);
+  sockets[0].interim("one two three four five six");
+  await until(() => live.interim);
+  sockets[0].onEnd = () => sockets[0].drop();
+  const done = live.finish();
+  await until(() => sockets[1]?.ended);
+  sockets[1].interim("one two");
+  assert.equal(await done, "one two three four five six");
 });

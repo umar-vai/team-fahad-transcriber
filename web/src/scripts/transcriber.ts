@@ -729,6 +729,7 @@ async function startLive(button: HTMLButtonElement): Promise<void> {
     // The connection opens together with the microphone. What is said before it is ready is kept and sent right after.
     live.stream = new LiveTranscriber({
       getSession: (attempt) => liveSession(live.settings, attempt),
+      format: async (text) => (await postJson("/api/live-format", { text, vocab: live.settings.vocab })).text,
       onText: () => renderLive(live),
       // Streaming does not work here (a blocked connection, for example): send short pieces instead.
       onFallback: (samples, reason) => {

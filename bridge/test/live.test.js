@@ -19,7 +19,7 @@ async function setup(port) {
     const url = new URL(req.url, "http://x");
     got.push({ path: url.pathname, query: Object.fromEntries(url.searchParams), auth: req.headers.authorization, type: req.headers["content-type"], body });
     const reply = (status, data) => (res.writeHead(status, { "content-type": "application/json" }), res.end(JSON.stringify(data)));
-    if (url.pathname === "/api/bridge/live") return site.full ? reply(429, { error: "No minutes left." }) : reply(200, { url: "wss://x", setup: {}, smart: true });
+    if (url.pathname === "/api/bridge/live") return site.full ? reply(429, { error: "No minutes left." }) : reply(200, { url: "wss://x", setup: {}, format: true });
     if (url.pathname === "/api/bridge/piece") return reply(200, { transcript: "piece", segments: [] });
     if (url.pathname === "/api/bridge/complete") return reply(200, { ok: true, words: 2 });
     reply(404, {});

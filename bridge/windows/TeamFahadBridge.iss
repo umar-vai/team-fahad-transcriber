@@ -1,8 +1,8 @@
 ; Inno Setup script: builds one TeamFahadBridge-Setup.exe that installs the desktop app for the current user
 ; (no administrator needed).
-; Build: ISCC.exe /DAppVersion=2.2.0 /DStage=<dist\stage from scripts/stage.mjs> TeamFahadBridge.iss
+; Build: ISCC.exe /DAppVersion=2.2.1 /DStage=<dist\stage from scripts/stage.mjs> TeamFahadBridge.iss
 #ifndef AppVersion
-  #define AppVersion "2.2.0"
+  #define AppVersion "2.2.1"
 #endif
 #ifndef Stage
   #define Stage "..\..\dist\stage"

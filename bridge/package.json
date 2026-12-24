@@ -1,7 +1,7 @@
 {
   "name": "team-fahad-bridge",
   "productName": "TEAMCRIBER Bridge",
-  "version": "2.2.0",
+  "version": "2.2.1",
   "private": true,
   "type": "module",
   "main": "electron/main.js",

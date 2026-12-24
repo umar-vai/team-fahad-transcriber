@@ -19,16 +19,19 @@ const MAX_VOCABULARY = 100;
 export interface LiveSessionInfo {
   url: string;
   setup: Record<string, unknown>;
-  /** Smart text comes back whole after every pause; exact text comes back part by part. */
-  smart: boolean;
+  /** The app has the text formatted (live-format.ts). */
+  format: boolean;
+  /** Always false: apps from before "format" read it as "every text replaces the one before". */
+  smart: false;
   openBefore: number;
 }
 
 /** The settings of one connection. A later attempt asks for less, in case Gemini refuses one of the extras. */
 export function liveSetup(options: { mode: Mode; codes: string[]; vocabulary: string[]; attempt: number }) {
   const step = Math.abs(Math.floor(options.attempt) || 0) % 3;
-  const smart = options.mode === "smart";
-  const transcription: Record<string, unknown> = { mode: smart ? "SMART" : "VERBATIM" };
+  // Gemini's own SMART mode sends the whole text again after every pause. It is slow, leaves out sentences and fails
+  // ("high demand") after about half a minute of speech (seen 2026-12-24). The exact words are fast and complete.
+  const transcription: Record<string, unknown> = { mode: "VERBATIM" };
   const codes = step === 0 ? options.codes : step === 1 ? options.codes.map((code) => code.split("-")[0]) : [];
   if (codes.length) transcription.languageCodes = codes;
   if (options.vocabulary.length) transcription.customVocabulary = options.vocabulary.slice(0, MAX_VOCABULARY);
@@ -39,7 +42,7 @@ export function liveSetup(options: { mode: Mode; codes: string[]; vocabulary: st
   };
   // A short pause is enough to finish a sentence, so the corrected text arrives soon after it.
   if (step === 0) setup.realtimeInputConfig = { automaticActivityDetection: { silenceDurationMs: 500, prefixPaddingMs: 200 } };
-  return { setup, smart };
+  return { setup, format: options.mode === "smart" };
 }
 
 let keyCursor = 0;
@@ -47,7 +50,7 @@ let keyCursor = 0;
 export async function createLiveSession(options: { mode: Mode; codes: string[]; vocabulary: string[]; attempt: number }): Promise<LiveSessionInfo> {
   const keys = apiKeys();
   if (!keys.length) throw new HttpError(503, "Live voice is not available: no Gemini key is set up.");
-  const { setup, smart } = liveSetup(options);
+  const { setup, format } = liveSetup(options);
   const now = Date.now();
   const openBefore = now + OPEN_WITHIN_MS;
   const body = {
@@ -66,7 +69,7 @@ export async function createLiveSession(options: { mode: Mode; codes: string[]; 
       if (!token?.name) throw new Error("Gemini returned no token.");
       const host = env.GEMINI_API_BASE ? new URL(env.GEMINI_API_BASE).origin.replace(/^http/, "ws") : SOCKET_HOST; // Overridable for local tests only.
       const url = `${host}/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained?access_token=${encodeURIComponent(token.name)}`;
-      return { url, setup, smart, openBefore };
+      return { url, setup, format, smart: false, openBefore };
     } catch (error) {
       last = error;
       console.warn(JSON.stringify({ live: "token", attempt: options.attempt, keyNumber: keys.indexOf(key) + 1, status: error instanceof GeminiError ? error.status : "network", message: error instanceof Error ? error.message.slice(0, 200) : "" }));
@@ -78,12 +81,14 @@ export async function createLiveSession(options: { mode: Mode; codes: string[]; 
   throw new HttpError(503, busy ? "Gemini is busy right now. Try again in a moment." : "The live connection could not be prepared.");
 }
 
+export const readVocabulary = (vocab: unknown): string[] =>
+  String(vocab || "").split(/[\n,]+/).map((v) => v.trim()).filter(Boolean).slice(0, MAX_VOCABULARY);
+
 /** Reads the settings a page sends. Shayari has its own prompt, which a streaming model cannot follow. */
 export function readLiveOptions(body: any) {
   const mode = String(body?.mode || "smart");
   if (!["smart", "verbatim", "detailed"].includes(mode)) throw new HttpError(400, "This output style does not work with live voice.");
   const codes = LANGUAGES[String(body?.language || "Auto detect / mixed language")];
   if (!codes) throw new HttpError(400, "Unknown language.");
-  const vocabulary = String(body?.vocab || "").split(/[\n,]+/).map((v) => v.trim()).filter(Boolean).slice(0, MAX_VOCABULARY);
-  return { mode: mode as Mode, codes, vocabulary, attempt: Number(body?.attempt) || 0 };
+  return { mode: mode as Mode, codes, vocabulary: readVocabulary(body?.vocab), attempt: Number(body?.attempt) || 0 };
 }
