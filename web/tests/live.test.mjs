@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { env } from "./stubs/cloudflare-workers.mjs";
-import { downsampler, joinParts, joinText, LiveTranscriber, openPhrase, toBase64, toPcm16 } from "../src/scripts/live-engine.js";
+import { breakLists, downsampler, joinParts, joinText, layout, LiveTranscriber, openPhrase, toBase64, toPcm16 } from "../src/scripts/live-engine.js";
 import { createLiveSession, liveSetup, readLiveOptions } from "../src/lib/live.ts";
 import { PieceCutter } from "../src/scripts/audio.ts";
 
@@ -338,4 +338,29 @@ test("later attempts ask for less, and only styles that can be streamed are allo
 test("the Bridge app has an exact copy of the engine", () => {
   const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
   assert.equal(read("../../bridge/src/live-engine.js"), read("../src/scripts/live-engine.js"), "copy web/src/scripts/live-engine.js to bridge/src/live-engine.js");
+});
+
+test("a list that Gemini wrote on one line is put on separate lines, and the next sentence starts below it", async () => {
+  // The answers of the real model to a list spoken with pauses (2026-12-24).
+  const intro = "আজকের মিটিংয়ে তিনটা বিষয় আছে।";
+  const list = `${intro} ১. নতুন ওয়েবসাইটের ডিজাইন ২. ফেসবুক অ্যাডের বাজেট ৩. ক্লায়েন্টের পেমেন্ট`;
+  const { live, sockets } = gemini();
+  await until(() => sockets[0]?.sent.length === 1);
+  const say = async (interim, final) => {
+    sockets[0].interim(interim);
+    sockets[0].final(final);
+    await until(() => live.connections[0].raw === final);
+  };
+  await say(intro, intro);
+  await say("এক নম্বর হচ্ছে নতুন ওয়েবসাইটের ডিজাইন, তিন নম্বর হচ্ছে ক্লায়েন্টের পেমেন্ট।", list);
+  await say("সবাই আপডেট দেবেন প্লিজ।", `${list} সবাই আপডেট দেবেন প্লিজ।`);
+  assert.equal(live.final, `${intro}\n১. নতুন ওয়েবসাইটের ডিজাইন\n২. ফেসবুক অ্যাডের বাজেট\n৩. ক্লায়েন্টের পেমেন্ট\n\nসবাই আপডেট দেবেন প্লিজ।`);
+  live.abort();
+});
+
+test("list layout leaves other text alone", () => {
+  for (const text of ["দাম ২. ৫০ টাকা", "Version 1. It works.", "On 1. May and 3. June", "One.\n1. a\n2. b\n\nTwo.", "Room 12. 13. 14. are free"]) assert.equal(breakLists(text), text);
+  assert.equal(breakLists("Do: 1. eat 2) sleep"), "Do:\n1. eat\n2) sleep");
+  assert.equal(layout("1. a 2. b 3. c", [9]), "1. a\n2. b\n3. c", "a pause between items is not the end of the list");
+  assert.equal(joinParts(["1. a\n2. b", "Next."], [true, true]), "1. a\n2. b\n\nNext.");
 });

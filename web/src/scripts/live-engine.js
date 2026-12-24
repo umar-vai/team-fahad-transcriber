@@ -27,6 +27,7 @@ const PHRASE_GAP = 6;
  *   ws: WebSocket | null, session: LiveSession | null, ready: boolean, closed: boolean, ending: boolean,
  *   queue: Step[], unsaved: Step[], sent: number, text: string, interim: string, heard: boolean, leaveBy: number,
  *   settle: (() => void) | null, idle: any, attempt: number,
+ *   raw: string, breaks: number[], sentenceEnd: boolean,
  * }} Connection
  *
  * @typedef {{ data: Int16Array, loud: boolean }} Step
@@ -57,15 +58,63 @@ export function joinText(text, more) {
   return /^[,.;:!?।…)\]}%]/.test(next) ? text + next : `${text} ${next}`;
 }
 
-/** A new part starts a paragraph when the part before it ended with a full sentence. @param {string[]} parts */
-export function joinParts(parts) {
+const SENTENCE_END = /[.!?।…:"”)]$/;
+const LIST_LINE = /^\s*(?:[-•*]|[0-9০-৯]{1,2}[.)])\s/;
+const lastLine = (/** @type {string} */ text) => text.slice(text.lastIndexOf("\n") + 1);
+
+/**
+ * A new part starts a paragraph when the part before it ended with a full sentence.
+ * @param {string[]} parts
+ * @param {boolean[]} ended For each part: the speaker had finished the sentence, although the text shows no full stop.
+ */
+export function joinParts(parts, ended = []) {
   let text = "";
-  for (const part of parts) {
+  let done = false;
+  parts.forEach((part, i) => {
     const next = part.trim();
-    if (!next) continue;
-    text = !text ? next : /[.!?।…:"”)]$/.test(text) ? `${text}\n\n${next}` : joinText(text, next);
-  }
+    if (!next) return;
+    text = !text ? next : done || SENTENCE_END.test(text) ? `${text}\n\n${next}` : joinText(text, next);
+    done = Boolean(ended[i]);
+  });
   return text;
+}
+
+const digits = (/** @type {string} */ n) => Number(n.replace(/[০-৯]/g, (d) => String("০১২৩৪৫৬৭৮৯".indexOf(d))));
+
+/** Puts "1. first 2. second 3. third" on separate lines. Only for numbers that count up from 1. @param {string} text */
+export function breakLists(text) {
+  const items = [...text.matchAll(/(^|\s)([0-9০-৯]{1,2})[.)]\s+(?=\S)/g)].map((m) => ({ at: m.index + m[1].length, n: digits(m[2]) }));
+  /** @type {number[]} */
+  const cuts = [];
+  for (let i = 0; i < items.length; i++) {
+    if (items[i].n !== 1) continue;
+    const run = [items[i]];
+    for (let j = i + 1; j < items.length && items[j].n !== 1; j++) if (items[j].n === run.length + 1) run.push(items[j]);
+    if (run.length > 1) cuts.push(...run.map((item) => item.at));
+  }
+  let out = "";
+  let from = 0;
+  for (const at of cuts) {
+    const before = text.slice(from, at);
+    out += at > 0 && !/\n\s*$/.test(before) ? `${before.trimEnd()}\n` : before;
+    from = at;
+  }
+  return out + text.slice(from);
+}
+
+/**
+ * Gemini's smart text after several pauses can run a list and the sentence after it together on one line.
+ * @param {string} raw @param {number[]} breaks Places where the speaker paused after a finished sentence.
+ */
+export function layout(raw, breaks) {
+  const text = [0, ...breaks].map((at, i) => raw.slice(at, breaks[i] ?? raw.length));
+  let out = "";
+  for (const part of text) {
+    const soFar = breakLists(out);
+    const afterItem = LIST_LINE.test(lastLine(soFar)) && !LIST_LINE.test(`${part.trimStart()} `) && !/^\s*\n/.test(part) && part.trim();
+    out = afterItem ? `${soFar.trimEnd()}\n\n${part.trimStart()}` : out + part;
+  }
+  return breakLists(out).trim();
 }
 
 // ---------- Microphone ----------
@@ -170,6 +219,7 @@ function blank() {
   return {
     ws: null, session: null, ready: false, closed: false, ending: false, queue: [], unsaved: [], sent: 0,
     text: "", interim: "", heard: false, leaveBy: 0, settle: null, idle: 0, attempt: 0,
+    raw: "", breaks: [], sentenceEnd: false,
   };
 }
 
@@ -256,7 +306,7 @@ export class LiveTranscriber {
 
   /** Final text of everything said so far. */
   get final() {
-    return joinParts(this.connections.map((c) => c.text));
+    return joinParts(this.connections.map((c) => c.text), this.connections.map((c) => c.sentenceEnd));
   }
 
   get interim() {
@@ -265,7 +315,7 @@ export class LiveTranscriber {
 
   /** Everything written so far, the unfinished words included. */
   get text() {
-    return joinParts(this.connections.map((c) => joinText(c.text, c.interim)));
+    return joinParts(this.connections.map((c) => joinText(c.text, c.interim)), this.connections.map((c) => c.sentenceEnd && !c.interim));
   }
 
   emit() {
@@ -443,13 +493,25 @@ export class LiveTranscriber {
       if (content.interimInputTranscription) {
         const words = String(content.interimInputTranscription.text || "").trim();
         // Only the new words: some answers repeat the finished text first.
-        c.interim = c.text && words.startsWith(c.text) ? words.slice(c.text.length).trim() : words;
+        c.interim = c.raw && words.startsWith(c.raw) ? words.slice(c.raw.length).trim() : words;
         changed = true;
       }
       if (content.inputTranscription) {
         const words = String(content.inputTranscription.text || "");
         // Smart text is the whole text of this connection again, corrected and formatted. Exact text is only the new part.
-        c.text = c.session?.smart ? words.trim() : joinText(c.text, words);
+        if (c.session?.smart) {
+          const raw = words.trim();
+          // A place stays known only while the text before it is unchanged.
+          if (c.sentenceEnd && c.raw) c.breaks.push(c.raw.length);
+          c.breaks = c.breaks.filter((at) => at < raw.length && raw.slice(0, at) === c.raw.slice(0, at));
+          c.raw = raw;
+          c.text = layout(raw, c.breaks);
+          // The words as spoken end with a full stop also where the list item does not.
+          c.sentenceEnd = /[.!?।]$/.test(c.interim);
+        } else {
+          c.text = joinText(c.text, words);
+          c.raw = c.text;
+        }
         c.interim = "";
         c.unsaved = openPhrase(c.unsaved);
         // After stopping this is most likely the last text; the short wait in settled() covers one more.
