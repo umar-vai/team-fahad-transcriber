@@ -614,6 +614,9 @@ interface FileRow {
 }
 
 /** The file's row number, created once so every repeat (after a network error) lands on the same row. */
+/** Where a transcript came from: a file in the folder, the mic recorder, or Live voice (dictation, not a call). */
+const fileSource = (source: unknown): "folder" | "recorder" | "live" => (source === "recorder" || source === "live" ? source : "folder");
+
 async function claimRow(device: BridgeDevice, info: FileInfo, status: "done" | "failed", extra: { historyId?: string; words?: number; error?: string; duration?: number; source?: string }): Promise<FileRow & { replacedFailed: boolean }> {
   const existing = await env.DB.prepare("SELECT row_no, status, sheet_done, history_id FROM bridge_files WHERE device_id = ? AND fingerprint = ?").bind(device.id, info.fingerprint).first<FileRow>();
   if (existing) {
@@ -628,10 +631,10 @@ async function claimRow(device: BridgeDevice, info: FileInfo, status: "done" | "
   }
   await env.DB.prepare(
     `INSERT OR IGNORE INTO bridge_files (device_id, fingerprint, name, file_day, status, row_no, history_id, words, error, created_at, duration, media_kind, source, score_state)
-     VALUES (?1, ?2, ?3, ?4, ?5, (SELECT COALESCE(MAX(row_no), 0) + 1 FROM bridge_files WHERE device_id = ?1), ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)`,
+     VALUES (?1, ?2, ?3, ?4, ?5, CASE WHEN ?12 = 'live' THEN 0 ELSE (SELECT COALESCE(MAX(row_no), 0) + 1 FROM bridge_files WHERE device_id = ?1) END, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)`,
   )
     .bind(device.id, info.fingerprint, info.name, fileDay(info), status, extra.historyId || null, extra.words || 0, extra.error || null, Date.now(),
-      extra.duration || null, mediaKind(info.name), extra.source === "recorder" ? "recorder" : "folder", status === "done" ? null : "skip")
+      extra.duration || null, mediaKind(info.name), fileSource(extra.source), status === "done" && extra.source !== "live" ? null : "skip")
     .run();
   const row = await env.DB.prepare("SELECT row_no, status, sheet_done, history_id FROM bridge_files WHERE device_id = ? AND fingerprint = ?").bind(device.id, info.fingerprint).first<FileRow>();
   return { ...row!, replacedFailed: false };
@@ -664,13 +667,17 @@ export async function completeFile(device: BridgeDevice, rawBody: any): Promise<
     segments: Array.isArray(p?.segments) ? p.segments : [],
   }));
   if (!pieces.length) throw new HttpError(400, "No transcript pieces were sent.");
-  const settings = await settingsFor(device);
+  const source = fileSource(rawBody?.source);
+  const chosen = await settingsFor(device);
+  // Live voice has no speaker labels or times.
+  const settings = source === "live" && chosen.mode === "detailed" ? { ...chosen, mode: "verbatim" } : chosen;
   const detailed = settings.mode === "detailed";
   const merged = mergePieces(pieces, detailed);
   const day = fileDay(info);
   const duration = Number(rawBody?.duration) > 0 ? Number(rawBody.duration) : pieces.reduce((end, p) => Math.max(end, p.offset + p.duration), 0);
 
   if (!merged.transcript.trim()) {
+    if (source === "live") throw new HttpError(400, "No speech was found in this recording.");
     await failFile(device, { ...info, error: "No speech was found in this recording.", permanent: true }, duration);
     return { ok: true, failed: true };
   }
@@ -678,7 +685,6 @@ export async function completeFile(device: BridgeDevice, rawBody: any): Promise<
 
   const historyId = `bridge-${device.id}-${info.fingerprint}`;
   const words = (merged.transcript.match(/\S+/g) || []).length;
-  const source = rawBody?.source === "recorder" ? "recorder" : "folder";
   const file = await claimRow(device, info, "done", { historyId, words, duration, source });
   if (file.status === "done" && file.sheet_done) return { ok: true, duplicate: true, words };
 
@@ -692,6 +698,11 @@ export async function completeFile(device: BridgeDevice, rawBody: any): Promise<
       device.kind === "personal" ? null : device.workspace_id || DEFAULT_WORKSPACE)
     .run();
 
+  if (source === "live") {
+    // Dictated text is not a call: it gets no sheet row and no score.
+    await env.DB.prepare("UPDATE bridge_files SET sheet_done = 1 WHERE device_id = ? AND fingerprint = ?").bind(device.id, info.fingerprint).run();
+    return { ok: true, words };
+  }
   await writeSheetRow(device, info, file, {
     index: file.row_no,
     title: info.name,

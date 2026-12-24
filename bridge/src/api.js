@@ -101,6 +101,11 @@ export class Api {
     return this.call(`/api/bridge/piece?${new URLSearchParams(query)}`, { headers: { "content-type": mimeType }, body: data, timeoutMs: 170_000 });
   }
 
+  /** One live voice connection: where to stream the microphone to (a single-use address, no key). */
+  live(attempt = 0) {
+    return this.call("/api/bridge/live", { headers: { "content-type": "application/json" }, body: JSON.stringify({ attempt }), timeoutMs: 12_000 });
+  }
+
   /** This PC's history on the website: files sent (newest first), or one file with its transcript. */
   files(query = {}) {
     const params = new URLSearchParams();

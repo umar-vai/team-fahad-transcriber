@@ -197,6 +197,10 @@
   .list .item .side-meta { flex: none; text-align: right; font-size: 12.5px; color: var(--muted); }
   .hist-tools { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
   .hist-tools input { width: 240px; height: 34px; }
+  .live-text { min-height: 220px; max-height: 52vh; padding: 18px 20px; overflow: auto; white-space: pre-wrap; word-break: break-word; line-height: 1.75; font-size: 15.5px; user-select: text; }
+  .live-text .interim { color: var(--muted); }
+  .live-level { flex: 1 1 120px; height: 6px; border-radius: 6px; background: var(--surface-3); overflow: hidden; }
+  .live-level div { height: 100%; border-radius: 6px; background: var(--accent); transform-origin: left; transform: scaleX(0); transition: transform .08s linear; }
   .modal { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; padding: 24px; background: rgba(5,10,12,.45); }
   .modal .sheet { width: min(860px, 100%); max-height: 100%; display: flex; flex-direction: column; overflow: hidden; }
   .modal .sheet .card-head { flex-wrap: wrap; }
@@ -366,6 +370,7 @@
       <button data-view="overview" aria-current="true"><span data-icon="home"></span><span>Overview</span></button>
       <button data-view="activity"><span data-icon="list"></span><span>Activity</span></button>
       <button data-view="history"><span data-icon="file"></span><span>History</span></button>
+      <button data-view="live"><span data-icon="wave"></span><span>Live voice</span><i class="dot" id="navLive" hidden></i></button>
       <button data-view="recorder"><span data-icon="mic"></span><span>Mic recorder</span><i class="dot" id="navRec" hidden></i></button>
       <button data-view="wallpaper"><span data-icon="image"></span><span>Wallpaper</span></button>
       <button data-view="settings"><span data-icon="settings"></span><span>Settings</span></button>
@@ -469,6 +474,25 @@
           <div class="card-body" id="histMoreBox" hidden style="text-align:center"><button class="btn ghost small" id="histMore">Show older files</button></div>
           <div class="err" id="histErr" style="padding:0 20px 16px"></div>
         </div>
+      </section>
+
+      <!-- Live voice -->
+      <section class="stack" data-view-panel="live" hidden>
+        <div class="top"><div><h1>Live voice</h1><p>Press Start and speak. The words appear while you speak, and are corrected and formatted at each short pause.</p></div></div>
+        <div class="card">
+          <div class="card-head">
+            <div class="row" style="flex:1">
+              <button class="btn" id="lvToggle"></button>
+              <span class="muted small" id="lvState" aria-live="polite"></span>
+              <div class="live-level" id="lvLevel" hidden><div></div></div>
+            </div>
+            <button class="btn ghost small" id="lvCopy" disabled><span data-icon="file"></span>Copy</button>
+          </div>
+          <div class="live-text" id="lvText"><span></span><span class="interim"></span></div>
+          <div class="err" id="lvErr" style="padding:0 20px 14px"></div>
+          <div class="card-body row" id="lvUnsaved" hidden><span class="muted small">This text is not saved in History yet.</span><button class="btn ghost small" id="lvSave">Save again</button></div>
+        </div>
+        <p class="muted small" id="lvNote"></p>
       </section>
 
       <!-- Recorder -->
@@ -736,6 +760,7 @@ function go(v) {
   if (v === "wallpaper") loadPreview();
   if (v === "overview") post("/api/me").catch(() => {});
   if (v === "history") loadHistory(false);
+  if (v === "live") prepareLive();
   render();
 }
 document.querySelectorAll("#nav button").forEach((b) => (b.onclick = () => go(b.dataset.view)));
@@ -880,7 +905,7 @@ function renderHistoryList() {
   $("histMoreBox").hidden = !H.more;
   $("histList").innerHTML = H.files.length ? H.files.map((f, i) => {
     const ok = f.status === "done";
-    const sub = [f.day ? dayFmt.format(new Date(f.day + "T00:00:00Z")) : "", hlen(f.duration), ok && f.words ? num(f.words) + " words" : "", f.source === "recorder" ? "Mic recorder" : ""].filter(Boolean).join(" · ");
+    const sub = [f.day ? dayFmt.format(new Date(f.day + "T00:00:00Z")) : "", hlen(f.duration), ok && f.words ? num(f.words) + " words" : "", f.source === "recorder" ? "Mic recorder" : f.source === "live" ? "Live voice" : ""].filter(Boolean).join(" · ");
     return '<button class="item" data-i="' + i + '"' + (f.local ? ' disabled title="Opens when the computer is online"' : "") + '><span class="ic-round ' + (ok ? "good" : "bad") + '">' + svg(ok ? "check" : "x") + '</span><div class="grow"><div class="t">' + esc(f.name) + '</div><div class="muted small">' +
       esc(ok ? sub || "Transcribed" : "Failed: " + (f.error || "could not be transcribed")) + '</div></div><div class="side-meta">' + (f.createdAt ? esc(fullDate.format(new Date(f.createdAt))) : "") + (f.score !== null && f.score !== undefined ? "<br>Score " + f.score : "") + "</div></button>";
   }).join("") : '<div class="empty">' + (H.q ? "No file matches \u201c" + esc(H.q) + "\u201d." : "No files yet. Files this computer transcribes appear here with their transcript.") + "</div>";
@@ -958,6 +983,194 @@ $("hmSave").onclick = () => {
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 };
+
+// ---------- Live voice ----------
+const enginePromise = import("/live-engine.js");
+let live = null;
+let liveReady = null; // A connection prepared when the page opens, so the first words appear sooner.
+let liveUnsaved = null;
+const LIVE_HINT = "Your words appear here.";
+async function askLive(attempt) {
+  try { return await post("/api/live/token", { attempt }); }
+  catch (e) { e.fatal = e.status >= 400 && e.status < 500 && e.status !== 408; throw e; }
+}
+const liveKey = () => JSON.stringify(S?.settings || null);
+function prepareLive() {
+  if (live || (liveReady && liveReady.key === liveKey() && Date.now() - liveReady.at < 120000)) return;
+  const session = askLive(0);
+  liveReady = { at: Date.now(), key: liveKey(), session };
+  session.catch(() => { liveReady = null; });
+}
+async function liveSession(attempt) {
+  const ready = liveReady;
+  liveReady = null;
+  if (ready && attempt === 0 && ready.key === liveKey()) {
+    const session = await ready.session.catch(() => null);
+    // An address only works for a few minutes.
+    if (session && Date.now() - ready.at < 240000) return session;
+  }
+  return askLive(attempt);
+}
+const liveTextOf = (l) => [l.stream.final, [...l.pieces].sort((a, b) => a.at - b.at).map((p) => p.text).filter(Boolean).join(" ")].filter(Boolean).join("\n\n");
+function showLive(final, interim, hint) {
+  const box = $("lvText");
+  const follow = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
+  const [a, b] = box.children;
+  a.className = final ? "" : "interim";
+  const shown = final || (interim ? "" : hint || "");
+  if (a.textContent !== shown) a.textContent = shown;
+  b.textContent = interim && final ? " " + interim : interim;
+  $("lvCopy").disabled = !final && !interim;
+  if (follow) box.scrollTop = box.scrollHeight;
+}
+const drawLive = (l) => showLive(liveTextOf(l), l.stream.interim, "Listening…");
+function liveButton(on) {
+  $("lvToggle").innerHTML = on ? svg("stop") + "Stop" : svg("mic") + "Start";
+  $("lvToggle").className = "btn" + (on ? " danger" : "");
+  $("lvLevel").hidden = !on;
+  $("navLive").hidden = !on;
+}
+function liveWav(pcm) {
+  const bytes = new Uint8Array(44 + pcm.length * 2);
+  const v = new DataView(bytes.buffer);
+  const w = (at, t) => [...t].forEach((c, i) => v.setUint8(at + i, c.charCodeAt(0)));
+  w(0, "RIFF"); v.setUint32(4, 36 + pcm.length * 2, true); w(8, "WAVEfmt "); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, 16000, true); v.setUint32(28, 32000, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); w(36, "data"); v.setUint32(40, pcm.length * 2, true);
+  for (let i = 0; i < pcm.length; i++) v.setInt16(44 + i * 2, pcm[i], true);
+  return new Int16Array(bytes.buffer);
+}
+/** Streaming does not work here: send the audio in short pieces, cut at the pauses. */
+function cutLive(l, pcm, toBase64, done) {
+  if (pcm) l.rest.push(pcm);
+  const length = l.rest.reduce((n, x) => n + x.length, 0);
+  const all = new Int16Array(length);
+  let at = 0;
+  for (const x of l.rest) { all.set(x, at); at += x.length; }
+  l.rest = [all];
+  const loud = (from, to) => { for (let i = from; i < to; i++) if (Math.abs(all[i]) > 650) return true; return false; };
+  let start = 0;
+  const cut = (end) => {
+    const part = all.slice(start, end);
+    const place = l.sent + start / 16000;
+    if (loud(start, end)) l.pending.push(sendLivePiece(l, part, place, toBase64));
+    start = end;
+  };
+  // Longer than 15 seconds, or longer than 6 with a pause of almost half a second.
+  for (let end = start + 96000; end <= length; end += 1600) {
+    if (end - start >= 240000 || !loud(end - 7200, end)) { cut(end); end += 96000 - 1600; }
+  }
+  if (done && start < length) cut(length);
+  l.sent += start / 16000;
+  l.rest = [all.slice(start)];
+}
+async function sendLivePiece(l, pcm, at, toBase64) {
+  const wav = toBase64(liveWav(pcm));
+  for (let i = 0; ; i++) {
+    try {
+      const d = await post("/api/live/piece", { wav, duration: pcm.length / 16000, language: l.language });
+      l.language = l.language || d.detectedLanguage || "";
+      l.pieces.push({ at, text: d.transcript });
+      break;
+    } catch (e) {
+      if (i < 2 && (e.status >= 500 || !e.status)) { await new Promise((r) => setTimeout(r, 1500 * (i + 1))); continue; }
+      // Mark the gap, so a missing sentence is never mistaken for silence.
+      l.pieces.push({ at, text: "[missing part]" });
+      $("lvErr").textContent = e.message;
+      break;
+    }
+  }
+  drawLive(l);
+}
+async function startLive() {
+  const { LiveTranscriber, openMic, toBase64, toPcm16 } = await enginePromise;
+  $("lvErr").textContent = "";
+  const l = { stream: null, mic: null, cutting: false, pieces: [], pending: [], rest: [], sent: 0, samples: 0, level: 0, language: "", timer: 0, toBase64, beat: 0 };
+  live = l;
+  l.stream = new LiveTranscriber({
+    getSession: liveSession,
+    onText: () => drawLive(l),
+    onFallback: (samples) => { l.cutting = true; l.sent = Math.max(0, (l.samples - samples.length) / 16000); cutLive(l, samples, toBase64, false); },
+    onProblem: (e) => { $("lvErr").textContent = e.message; if (live === l && l.mic) stopLive(); },
+  });
+  try {
+    l.mic = await openMic((samples, peak) => {
+      l.samples += samples.length;
+      l.level = peak;
+      if (!l.cutting) return l.stream.push(samples);
+      l.rest.push(toPcm16(samples));
+      if (l.rest.length > 25) cutLive(l, null, toBase64, false);
+    });
+  } catch {
+    l.stream.abort();
+    live = null;
+    throw new Error("The microphone could not be opened. Check that one is connected and that Windows lets desktop apps use it (Settings, Privacy, Microphone).");
+  }
+  if (l.stream.failed) { live = null; await l.mic.stop(); return; }
+  liveUnsaved = null;
+  $("lvUnsaved").hidden = true;
+  liveButton(true);
+  drawLive(l);
+  l.timer = setInterval(() => {
+    const t = Math.floor(l.samples / 16000);
+    $("lvState").textContent = Math.floor(t / 60) + ":" + String(t % 60).padStart(2, "0");
+    $("lvLevel").firstElementChild.style.transform = "scaleX(" + Math.min(1, l.level * 1.4) + ")";
+    if (Date.now() - l.beat > 10000) { l.beat = Date.now(); post("/api/live/active", { on: true }).catch(() => {}); }
+  }, 120);
+}
+async function stopLive() {
+  const l = live;
+  if (!l || !l.mic || l.stopping) return;
+  l.stopping = true;
+  clearInterval(l.timer);
+  $("lvToggle").disabled = true;
+  $("lvState").textContent = "Finishing…";
+  $("lvLevel").hidden = true;
+  try {
+    await l.mic.stop();
+    await l.stream.finish();
+    if (l.cutting) { cutLive(l, null, l.toBase64, true); await Promise.allSettled(l.pending); }
+  } finally {
+    live = null;
+    liveButton(false);
+    $("lvToggle").disabled = false;
+    $("lvState").textContent = "";
+  }
+  const text = liveTextOf(l);
+  showLive(text, "", LIVE_HINT);
+  if (text.trim()) {
+    const id = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
+    liveUnsaved = { id, transcript: text, duration: l.samples / 16000, name: "Live voice " + fullDate.format(new Date()) };
+    await saveLive();
+  } else if (!$("lvErr").textContent) $("lvErr").textContent = "No speech was found. Check the microphone and try again.";
+  post("/api/live/active", { on: false }).catch(() => {});
+  if (view === "live") prepareLive();
+}
+async function saveLive() {
+  const wanted = liveUnsaved;
+  if (!wanted) return;
+  try {
+    await post("/api/live/save", wanted);
+    if (liveUnsaved === wanted) liveUnsaved = null;
+    if (!live) $("lvState").textContent = "Saved in History";
+  } catch (e) { $("lvErr").textContent = "The text could not be saved in History: " + e.message; }
+  $("lvUnsaved").hidden = !liveUnsaved;
+}
+function renderLiveNote(s) {
+  $("lvNote").textContent = (s.settings ? "Language: " + s.settings.language + ". " : "") + (s.kind === "personal"
+    ? "You can change it in Settings. The text is saved in History when you stop."
+    : "The text is saved in History when you stop, where your team's managers can read it too. It gets no score and does not count in your numbers.");
+}
+$("lvToggle").onclick = () => (live ? stopLive() : act($("lvToggle"), "lvErr", startLive));
+$("lvSave").onclick = () => act($("lvSave"), "lvErr", saveLive);
+$("lvCopy").onclick = async () => {
+  const text = $("lvText").textContent;
+  try { await navigator.clipboard.writeText(text); } catch {
+    const t = document.createElement("textarea"); t.value = text; document.body.appendChild(t); t.select(); document.execCommand("copy"); t.remove();
+  }
+  const b = $("lvCopy"); const was = b.innerHTML; b.innerHTML = svg("check") + "Copied"; setTimeout(() => (b.innerHTML = was), 1500);
+};
+liveButton(false);
+showLive("", "", LIVE_HINT);
 
 const ACTION_DEFAULTS = { toggle: "Start or stop recording", pause: "Pause or resume", open: "Open the Bridge window", none: "Do nothing" };
 function renderRecorder(s) {
@@ -1168,6 +1381,7 @@ function render() {
   if (view === "activity") renderActivity(s);
   if (view === "history") renderHistoryNow(s);
   renderRecorder(s);
+  renderLiveNote(s);
   if (view === "wallpaper") renderWallpaper(s);
   if (view === "settings") { renderSettings(s); renderGlass(s); }
 }
@@ -1180,7 +1394,7 @@ async function refresh() {
     document.title = wasInstalling ? "Updating… · TEAMCRIBER Bridge" : "TEAMCRIBER Bridge (not running)";
     return;
   }
-  if (loadedVersion && S.version !== loadedVersion) { location.reload(); return; }
+  if (loadedVersion && S.version !== loadedVersion && !live) { location.reload(); return; }
   loadedVersion = S.version;
   document.title = "TEAMCRIBER Bridge";
   render();

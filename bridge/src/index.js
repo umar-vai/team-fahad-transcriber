@@ -35,9 +35,9 @@ export async function startCore(hooks = {}) {
   const stats = new Stats(store, api);
   const wallpaper = new Wallpaper(store, stats, { port: UI_PORT, render: hooks.renderWallpaper, screenSize: hooks.screenSize });
   const recorder = new Recorder(store, { onOpen: () => hooks.openWindow?.() });
-  // Updates install by themselves, but never in the middle of a file or a recording.
-  const updater = new Updater(VERSION, { autoInstall: () => store.config.autoUpdate !== false && bridge.status.phase !== "working" && !recorder.busy });
   let server;
+  // Updates install by themselves, but never in the middle of a file or a recording.
+  const updater = new Updater(VERSION, { autoInstall: () => store.config.autoUpdate !== false && bridge.status.phase !== "working" && !recorder.busy && !server?.liveActive() });
   try {
     server = await startUi(bridge, store, { updater, stats, wallpaper, recorder, onGlass: hooks.onGlass, openUrl: hooks.openUrl, pickFolder: hooks.pickFolder });
   } catch (error) {

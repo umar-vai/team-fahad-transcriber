@@ -37,8 +37,17 @@ Everything runs on Cloudflare:
 - **Low Cloudflare usage:** live progress is stored in the Durable Object, not in
   D1. D1 gets one row per folder (written at start and end) and one history row
   per video. The progress page only polls while it is open and visible.
-- **Live voice:** the microphone audio is cut at each short pause (6 to 15
-  seconds) and each piece is transcribed right away.
+- **Live voice:** the words appear while you speak. The browser streams the
+  microphone over one WebSocket straight to Gemini's streaming transcription
+  model (`gemini-transcribe-live-1`), using a single-use token from `/api/live`
+  (`src/lib/live.ts`), so the API key stays on the server and no audio passes
+  through the Worker. Unfinished words are shown lighter; at each pause they are
+  replaced by the corrected, formatted text. The engine
+  (`src/scripts/live-engine.js`, the same file as `bridge/src/live-engine.js`)
+  starts a fresh connection in a pause every few minutes and sends unfinished
+  audio again when a connection drops. If streaming does not work at all, and in
+  Shayari mode, the audio is cut at each short pause (6 to 15 seconds) and each
+  piece is transcribed on its own.
 - The Worker asks Gemini which models the key can use, skips retired models and
   remembers the one that works. Model "thinking" is set to minimal for speed.
 
