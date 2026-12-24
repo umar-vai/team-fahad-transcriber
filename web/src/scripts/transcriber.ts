@@ -1,6 +1,6 @@
 /** Main page controller: files, links and live voice. */
 import { decodeMp4ToMono, decodeToMono, encodeWav, isMp4, hasSound, PIECE_SECONDS, PieceCutter, splitIntoPieces, type Piece } from "./audio";
-import { LiveTranscriber, openMic, RATE, type LiveSession } from "./live-engine.js";
+import { toBase64, LiveTranscriber, openMic, RATE, type LiveSession } from "./live-engine.js";
 import { makeDocx, makeZip, download, mergePieces, safeName, scrollMode, speakerTranscript, toSrt, toVtt, type PieceResult, type Result, type Segment } from "./format";
 import { initResults, refreshResult, showResult } from "./results";
 import { inferBanglaLanguage } from "../lib/transcription-quality";
@@ -729,7 +729,7 @@ async function startLive(button: HTMLButtonElement): Promise<void> {
     // The connection opens together with the microphone. What is said before it is ready is kept and sent right after.
     live.stream = new LiveTranscriber({
       getSession: (attempt) => liveSession(live.settings, attempt),
-      format: async (text) => (await postJson("/api/live-format", { text, vocab: live.settings.vocab })).text,
+      listen: async ({ samples, draft }) => (await postJson("/api/live-listen", { audio: toBase64(samples), draft, ...live.settings })).text,
       onText: () => renderLive(live),
       // Streaming does not work here (a blocked connection, for example): send short pieces instead.
       onFallback: (samples, reason) => {
@@ -780,7 +780,7 @@ async function toggleLive(): Promise<void> {
   recorder = null;
   clearInterval(liveTimer);
   button.disabled = true;
-  $("live-state").textContent = "Finishing…";
+  $("live-state").textContent = "Checking the text…";
   $("live-level").style.transform = slide(0);
   await live.mic.stop();
   const text = live.stream ? await live.stream.finish() : "";

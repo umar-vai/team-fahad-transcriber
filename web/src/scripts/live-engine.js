@@ -15,7 +15,7 @@ export const RATE = 16000;
 /** Audio is sent in steps of this many samples (50 ms). */
 const STEP = RATE / 20;
 /** A microphone peak above this counts as speech. */
-const LOUD = 0.02;
+const LOUD = 0.012;
 /** This many quiet steps in a row are the end of a phrase. */
 const PHRASE_GAP = 6;
 
@@ -27,7 +27,8 @@ const PHRASE_GAP = 6;
  *   ws: WebSocket | null, session: LiveSession | null, ready: boolean, closed: boolean, ending: boolean,
  *   queue: Step[], unsaved: Step[], sent: number, text: string, interim: string, heard: boolean, leaveBy: number,
  *   settle: (() => void) | null, idle: any, attempt: number,
- *   spare: string, neat: { from: string, to: string } | null, asked: number, cut: number,
+ *   spare: string, asked: number, cut: number, deaf: number,
+ *   saved: Step[], sections: { draft: string, text: string }[],
  * }} Connection
  *
  * @typedef {{ data: Int16Array, loud: boolean }} Step
@@ -68,7 +69,8 @@ export function joinParts(parts) {
   for (const part of parts) {
     const next = part.trim();
     if (!next) continue;
-    text = !text ? next : SENTENCE_END.test(text) || LIST_LINE.test(lastLine(text)) ? `${text}\n\n${next}` : joinText(text, next);
+    if (text && LIST_LINE.test(next) && LIST_LINE.test(lastLine(text))) text = `${text}\n${next}`; // The same list goes on.
+    else text = !text ? next : SENTENCE_END.test(text) || LIST_LINE.test(lastLine(text)) ? `${text}\n\n${next}` : joinText(text, next);
   }
   return text;
 }
@@ -175,33 +177,46 @@ function blank() {
   return {
     ws: null, session: null, ready: false, closed: false, ending: false, queue: [], unsaved: [], sent: 0,
     text: "", interim: "", heard: false, leaveBy: 0, settle: null, idle: 0, attempt: 0,
-    spare: "", neat: null, asked: 0, cut: 0,
+    spare: "", asked: 0, cut: 0, deaf: 0, saved: [], sections: [],
   };
 }
 
-/**
- * Cuts text at sentence ends into parts that are quick to format. The parts at the start stay the same when text is
- * added, so they are formatted only once. A list is not cut.
- * @param {string} text @param {number} [size]
- */
-export function formatParts(text, size = 900) {
-  const parts = [];
-  let from = 0;
-  for (const m of text.matchAll(/[.!?।…]["”)]?\s+|\n+/g)) {
-    const at = m.index + m[0].length;
-    if (at - from < size || at >= text.length) continue;
-    const inList = LIST_LINE.test(lastLine(text.slice(from, m.index))) || LIST_LINE.test(text.slice(at, at + 5));
-    if (inList && at - from < size * 3) continue;
-    parts.push(text.slice(from, at).trim());
-    from = at;
-  }
-  parts.push(text.slice(from).trim());
-  return parts.filter(Boolean);
+/** The text of a connection: the parts that were heard a second time (or still will be), then what was said since. @param {Connection} c */
+const shown = (c) => joinParts([...c.sections.map((section) => section.text), c.text]);
+
+/** Long silence says nothing, and leaving it out makes the second listening faster. @param {Step[]} steps */
+export function withoutSilence(steps, keep = 12) {
+  let quiet = 0;
+  return steps.filter((step) => (quiet = step.loud ? 0 : quiet + 1) <= keep);
 }
 
-/** The text of a connection: formatted as far as that is done, then what was said since. @param {Connection} c */
-function shown(c) {
-  return c.neat && c.text.startsWith(c.neat.from) ? c.neat.to + c.text.slice(c.neat.from.length) : c.text;
+/** Cuts audio into parts of at most `max` steps, in the quietest place of the last third. @param {Step[]} steps @param {number} max */
+export function audioParts(steps, max) {
+  const parts = [];
+  let rest = steps;
+  while (rest.length > max) {
+    let at = max;
+    for (let i = max; i > (max * 2) / 3; i--) {
+      if (!rest[i].loud && !rest[i - 1].loud) {
+        at = i;
+        break;
+      }
+    }
+    parts.push(rest.slice(0, at));
+    rest = rest.slice(at);
+  }
+  return [...parts, rest];
+}
+
+/** @param {Step[]} steps */
+function joinSteps(steps) {
+  const samples = new Int16Array(steps.reduce((n, step) => n + step.data.length, 0));
+  let at = 0;
+  for (const step of steps) {
+    samples.set(step.data, at);
+    at += step.data.length;
+  }
+  return samples;
 }
 
 /**
@@ -230,7 +245,8 @@ const wait = (/** @type {number} */ ms) => new Promise((resolve) => setTimeout(r
  * - Audio spoken before the connection is open is kept and sent as soon as it is.
  * - Gemini ends a connection after about 10 minutes, so a fresh one is opened well before that and takes over in a
  *   pause.
- * - Gemini writes the exact words. `format` turns them into well punctuated text, when the session asks for that.
+ * - The streaming model is fast, but it mishears quiet, distant or overlapping speech. So every 15 seconds or so (in a
+ *   pause) `listen` gets the audio itself with that first draft, and its text takes the place of the draft.
  * - When a connection drops, the audio that has no final text yet is sent again on a new one.
  * - When streaming does not work at all, `onFallback` gets the audio that is not written yet, once.
  */
@@ -238,7 +254,7 @@ export class LiveTranscriber {
   /**
    * @param {{
    *   getSession: (attempt: number) => Promise<LiveSession>,
-   *   format?: (text: string) => Promise<string>,
+   *   listen?: (part: { samples: Int16Array, draft: string }) => Promise<string>,
    *   onText?: (text: { final: string, interim: string }) => void,
    *   onFallback?: (samples: Int16Array, reason: Error) => void,
    *   onProblem?: (error: Error) => void,
@@ -257,12 +273,13 @@ export class LiveTranscriber {
     /** The variant of the settings that worked, so a later connection starts with it. */
     this.goodAttempt = 0;
     this.nextAfter = 0;
-    /** The formatting that is running, and when the next one may start. @type {Promise<void> | null} */
-    this.formatting = null;
-    this.formatAfter = 0;
-    /** Parts that are formatted already. @type {Map<string, string>} */
-    this.neatParts = new Map();
-    this.formatClosed = false;
+    /** Second listenings that are not finished. @type {Set<Promise<void>>} */
+    this.listening = new Set();
+    /** Set when the text was handed over: it must not change any more. */
+    this.handedOver = false;
+    /** Loudest speech of the last seconds, and how much louder the audio is made. */
+    this.level = 0;
+    this.gain = 1;
     this.quiet = 0;
     this.stopped = false;
     /** Set once streaming was given up. */
@@ -281,7 +298,7 @@ export class LiveTranscriber {
     /** Steps (50 ms) of quiet that count as a pause. */
     pauseSteps: 12,
     /** Steps of speech without a pause after which the text is asked for, and the quiet that is enough for that. */
-    phraseSteps: 240, gapSteps: 2,
+    phraseSteps: 400, gapSteps: 2,
     /** Failed connections in a row before streaming is given up. */
     failures: 6,
     /** Longest wait for the last words after stopping. */
@@ -289,10 +306,14 @@ export class LiveTranscriber {
     openMs: 6000,
     /** Longest wait for a first word after stopping, when the sound may not have been speech. */
     silentMs: 2500,
-    /** While speaking, the text is formatted at a pause, at most this often. Each time is one request. */
-    formatEveryMs: 10_000,
-    /** Longest wait for the formatting after stopping. */
-    formatMs: 5000,
+    /** Steps of loud sound without any answer, in the middle of a sentence, after which a new connection is opened. */
+    deafSteps: 100,
+    /** Steps of audio that are listened to a second time together, and the most that is sent at once. */
+    listenSteps: 300, listenMost: 1200,
+    /** Longest wait for the last words of the stream when there is a second listening. */
+    lastWordsMs: 900,
+    /** Longest wait for the second listening after stopping. */
+    listenMs: 14_000,
     /** Waits before the next try, by the number of failures so far. */
     retryMs: [0, 0, 500, 1500, 3000],
   };
@@ -316,38 +337,31 @@ export class LiveTranscriber {
   }
 
   /**
-   * Has the text of one connection formatted (punctuation, paragraphs, spelling). Words said in the meantime are
-   * added to it as they are. When it fails, the text simply stays as it was heard.
+   * Ends a part: its audio is listened to a second time, and the better text takes the place of the draft. When that
+   * fails, the draft stays.
    * @param {Connection} c
    */
-  async neaten(c) {
-    const { format } = this.options;
-    const from = c.text;
-    if (!format || !c.session?.format || !/\S\s+\S/.test(from) || c.neat?.from === from) return;
-    const parts = await Promise.all(
-      formatParts(from).map(async (part) => {
-        const known = this.neatParts.get(part);
-        if (known) return known;
-        try {
-          const to = (await format(part)).trim();
-          if (to) this.neatParts.set(part, to);
-          return to || part;
-        } catch (error) {
-          console.info("Formatting was not possible:", error instanceof Error ? error.message : error);
-          return part;
-        }
-      }),
-    );
-    if (this.stopped && this.formatClosed) return;
-    c.neat = { from, to: parts.join("\n\n") };
-    this.emit();
-  }
-
-  /** At a pause while the person goes on speaking. @param {Connection} c */
-  neatenSoon(c) {
-    if (this.formatting || this.stopped || !this.options.format || Date.now() < this.formatAfter) return;
-    this.formatAfter = Date.now() + this.limits.formatEveryMs;
-    this.formatting = this.neaten(c).finally(() => (this.formatting = null));
+  endPart(c) {
+    const { listen } = this.options;
+    const steps = c.saved;
+    c.saved = [];
+    if (!listen || (!c.text && steps.filter((step) => step.loud).length < 6)) return;
+    const section = { draft: c.text, text: c.text };
+    c.sections.push(section);
+    c.text = "";
+    const parts = audioParts(withoutSilence(steps), this.limits.listenMost).map(joinSteps);
+    // The draft cannot be divided over several parts.
+    const draft = parts.length === 1 ? section.draft : "";
+    const work = Promise.all(parts.map((samples) => listen({ samples, draft })))
+      .then((texts) => {
+        const text = joinParts(texts);
+        if (!text || this.handedOver) return;
+        section.text = text;
+        this.emit();
+      })
+      .catch((error) => console.info("The second listening was not possible:", error instanceof Error ? error.message : error))
+      .finally(() => this.listening.delete(work));
+    this.listening.add(work);
   }
 
   /** @param {Float32Array} samples 16 kHz mono */
@@ -364,11 +378,19 @@ export class LiveTranscriber {
     this.partial = [];
     let peak = 0;
     for (const s of samples) peak = Math.max(peak, Math.abs(s));
-    const loud = peak >= LOUD;
+    // Quiet speech is made louder: Gemini does not notice it otherwise. Silence must not be, so only speech counts.
+    if (peak >= LOUD) this.level = Math.max(peak, this.level * 0.99);
+    const gain = this.level ? Math.min(10, Math.max(1, 0.4 / this.level)) : 1;
+    for (let i = 0; i < samples.length; i++) samples[i] *= this.gain + ((gain - this.gain) * i) / samples.length;
+    this.gain = gain;
+    const loud = peak >= Math.max(LOUD, this.level * 0.1);
     this.quiet = loud ? 0 : this.quiet + 1;
     this.maybeSwitch();
     this.send(this.current, { data: toPcm16(samples), loud });
     this.askForText(this.current);
+    // Sometimes Gemini falls silent in the middle of a sentence, without closing the connection.
+    const c = this.current;
+    if (loud && c.ready && c.interim && ++c.deaf >= this.limits.deafSteps) this.lost(c, new Error("Gemini stopped answering."));
   }
 
   /**
@@ -462,11 +484,15 @@ export class LiveTranscriber {
     // Words that never got a final text are kept as they were heard.
     let words = joinText(c.text, c.interim);
     // This connection had to hear the audio of a lost one again and did not get through it in time.
-    if (words.length < c.spare.length * 0.8) words = c.spare;
+    if (!c.sections.length && words.length < c.spare.length * 0.8) words = c.spare;
     if (words !== c.text) {
       c.text = words;
       c.interim = "";
       this.emit();
+    }
+    if (!this.gaveUp) {
+      c.saved.push(...c.unsaved);
+      this.endPart(c);
     }
     c.unsaved = [];
     try {
@@ -533,6 +559,7 @@ export class LiveTranscriber {
     }
     const content = message.serverContent;
     if (content) {
+      c.deaf = 0;
       let changed = false;
       if (content.interimInputTranscription) {
         const words = String(content.interimInputTranscription.text || "").trim();
@@ -544,11 +571,14 @@ export class LiveTranscriber {
         c.text = joinText(c.text, words);
         c.interim = "";
         // The text that was asked for covers the audio up to that moment.
-        c.unsaved = c.cut ? c.unsaved.slice(c.cut) : openPhrase(c.unsaved);
+        const open = c.cut ? c.unsaved.slice(c.cut) : openPhrase(c.unsaved);
+        if (this.options.listen) c.saved.push(...c.unsaved.slice(0, c.unsaved.length - open.length));
+        c.unsaved = open;
         c.cut = 0;
         // After stopping this is most likely the last text; the short wait in settled() covers one more.
         c.heard = !c.ending && c.unsaved.some((s) => s.loud);
-        this.neatenSoon(c);
+        // Not inside a word. After stopping, close() ends the part with all the audio that is left.
+        if (!c.ending && c.saved.length >= this.limits.listenSteps && !c.saved[c.saved.length - 1].loud) this.endPart(c);
         changed = true;
       }
       if (changed) {
@@ -579,6 +609,7 @@ export class LiveTranscriber {
     if (this.gaveUp) return;
     // Audio without a final text goes to a new connection, so nothing that was said is lost.
     const again = c.unsaved.some((s) => s.loud) ? c.unsaved : [];
+    this.endPart(c);
     if (c.ending && !again.length) {
       c.settle?.();
       return;
@@ -598,7 +629,7 @@ export class LiveTranscriber {
     for (const step of again) this.send(replacement, step);
     // The words heard so far stay on the screen until the new connection has them.
     replacement.interim = c.interim;
-    replacement.spare = c.spare && !c.text && c.spare.length > c.interim.length ? c.spare : c.interim;
+    replacement.spare = c.spare && !c.text && !c.sections.length && c.spare.length > c.interim.length ? c.spare : c.interim;
     c.interim = "";
     if (c.ending) {
       replacement.ending = true;
@@ -624,6 +655,7 @@ export class LiveTranscriber {
       c.interim = "";
       c.unsaved = [];
       c.closed = true;
+      this.endPart(c);
       try {
         c.ws?.close();
       } catch {}
@@ -635,13 +667,7 @@ export class LiveTranscriber {
     if (this.next) this.next.closed = true;
     const tail = toPcm16(Float32Array.from(this.partial));
     this.partial = [];
-    const samples = new Int16Array(steps.reduce((n, s) => n + s.data.length, 0) + tail.length);
-    let at = 0;
-    for (const s of steps) {
-      samples.set(s.data, at);
-      at += s.data.length;
-    }
-    samples.set(tail, at);
+    const samples = joinSteps([...steps, { data: tail, loud: false }]);
     this.emit();
     if (/** @type {any} */ (reason).fatal) {
       this.failed = true;
@@ -671,17 +697,15 @@ export class LiveTranscriber {
       } catch {}
       this.next = null;
     }
-    const deadline = Date.now() + this.limits.finishMs + this.limits.openMs + 1000;
+    // The second listening gets all the audio that is left, so the stream only gets a moment for its last words.
+    const deadline = Date.now() + (this.options.listen ? this.limits.lastWordsMs : this.limits.finishMs + this.limits.openMs + 1000);
     this.end(this.current);
     // Connections that took over from a lost one are added while waiting.
     while (this.connections.some((c) => !c.closed) && !this.gaveUp && Date.now() < deadline) await wait(20);
     for (const c of this.connections) if (!c.closed) this.close(c);
     this.emit();
-    if (this.options.format) {
-      const all = Promise.all(this.connections.map((c) => this.neaten(c)));
-      await Promise.race([all, wait(this.limits.formatMs)]);
-      this.formatClosed = true; // The text is handed over now, so it must not change any more.
-    }
+    if (this.listening.size) await Promise.race([Promise.all(this.listening), wait(this.limits.listenMs)]);
+    this.handedOver = true;
     return this.final;
   }
 }

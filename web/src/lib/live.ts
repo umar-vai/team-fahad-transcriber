@@ -19,7 +19,7 @@ const MAX_VOCABULARY = 100;
 export interface LiveSessionInfo {
   url: string;
   setup: Record<string, unknown>;
-  /** The app has the text formatted (live-format.ts). */
+  /** For Bridge 2.2.1, which has the text formatted (live-format.ts). Newer apps use the second listening (live-listen.ts). */
   format: boolean;
   /** Always false: apps from before "format" read it as "every text replaces the one before". */
   smart: false;

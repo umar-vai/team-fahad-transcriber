@@ -20,6 +20,7 @@ async function setup(port) {
     got.push({ path: url.pathname, query: Object.fromEntries(url.searchParams), auth: req.headers.authorization, type: req.headers["content-type"], body });
     const reply = (status, data) => (res.writeHead(status, { "content-type": "application/json" }), res.end(JSON.stringify(data)));
     if (url.pathname === "/api/bridge/live") return site.full ? reply(429, { error: "No minutes left." }) : reply(200, { url: "wss://x", setup: {}, format: true });
+    if (url.pathname === "/api/bridge/live-listen") return reply(200, { text: "ভালো।", heard: true });
     if (url.pathname === "/api/bridge/piece") return reply(200, { transcript: "piece", segments: [] });
     if (url.pathname === "/api/bridge/complete") return reply(200, { ok: true, words: 2 });
     reply(404, {});
@@ -53,6 +54,11 @@ test("live voice: connection, fallback piece and saving go to the website with t
     assert.equal(saved.fingerprint, id);
     assert.equal(saved.source, "live");
     assert.equal(saved.pieces[0].transcript, "হ্যালো।");
+
+    const audio = Buffer.alloc(16000 * 2 * 60, 1).toString("base64"); // One minute, the most that is sent at once.
+    assert.equal((await (await s.post("/api/live/listen", { audio, draft: "ভালু" })).json()).text, "ভালো।");
+    const listened = s.got.find((g) => g.path === "/api/bridge/live-listen");
+    assert.deepEqual(JSON.parse(listened.body), { audio, draft: "ভালু" });
 
     s.site.full = true;
     const refused = await s.post("/api/live/token", {});
