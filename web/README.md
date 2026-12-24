@@ -42,7 +42,11 @@ Everything runs on Cloudflare:
   model (`gemini-transcribe-live-1`), using a single-use token from `/api/live`
   (`src/lib/live.ts`), so the API key stays on the server and no audio passes
   through the Worker. Unfinished words are shown lighter; at each pause they are
-  replaced by the corrected, formatted text. The engine
+  replaced by the final words. A small, fast text model then adds commas,
+  paragraphs and correct spelling (`/api/live-format`, `src/lib/live-format.ts`):
+  at a pause, at most every 10 seconds, and once after Stop. A check makes sure
+  that the words stay the same; otherwise the text is left as it was heard. The
+  Exact verbatim style skips this. The engine
   (`src/scripts/live-engine.js`, the same file as `bridge/src/live-engine.js`)
   starts a fresh connection in a pause every few minutes and sends unfinished
   audio again when a connection drops. If streaming does not work at all, and in

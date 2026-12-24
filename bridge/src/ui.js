@@ -293,6 +293,7 @@ export function startUi(bridge, store, { port = UI_PORT, updater = null, stats =
         return send(res, 200, { ok: true });
       }
       if (url.pathname === "/api/live/token") return send(res, 200, await api.live(Number(body.attempt) || 0));
+      if (url.pathname === "/api/live/format") return send(res, 200, await api.liveFormat(String(body.text || "")));
       // Only when streaming does not work: a short WAV piece, transcribed like a piece of a file.
       if (url.pathname === "/api/live/piece") {
         const wav = Buffer.from(String(body.wav || ""), "base64");
