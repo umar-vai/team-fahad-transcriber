@@ -106,9 +106,9 @@ export class Api {
     return this.call("/api/bridge/live", { headers: { "content-type": "application/json" }, body: JSON.stringify({ attempt }), timeoutMs: 12_000 });
   }
 
-  /** Punctuation, paragraphs and spelling for live voice text. */
-  liveFormat(text) {
-    return this.call("/api/bridge/live-format", { headers: { "content-type": "application/json" }, body: JSON.stringify({ text }), timeoutMs: 10_000 });
+  /** Second listening of a part of live voice: { audio, draft } gives the better text. */
+  liveListen(part) {
+    return this.call("/api/bridge/live-listen", { headers: { "content-type": "application/json" }, body: JSON.stringify(part), timeoutMs: 20_000 });
   }
 
   /** This PC's history on the website: files sent (newest first), or one file with its transcript. */

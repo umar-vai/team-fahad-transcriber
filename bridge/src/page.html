@@ -1088,7 +1088,7 @@ async function startLive() {
   live = l;
   l.stream = new LiveTranscriber({
     getSession: liveSession,
-    format: async (text) => (await post("/api/live/format", { text })).text,
+    listen: async ({ samples, draft }) => (await post("/api/live/listen", { audio: toBase64(samples), draft })).text,
     onText: () => drawLive(l),
     onFallback: (samples) => { l.cutting = true; l.sent = Math.max(0, (l.samples - samples.length) / 16000); cutLive(l, samples, toBase64, false); },
     onProblem: (e) => { $("lvErr").textContent = e.message; if (live === l && l.mic) stopLive(); },
@@ -1124,7 +1124,7 @@ async function stopLive() {
   l.stopping = true;
   clearInterval(l.timer);
   $("lvToggle").disabled = true;
-  $("lvState").textContent = "Finishing…";
+  $("lvState").textContent = "Checking the text…";
   $("lvLevel").hidden = true;
   try {
     await l.mic.stop();

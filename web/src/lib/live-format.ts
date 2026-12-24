@@ -42,6 +42,19 @@ function pairs(text: string): Map<string, number> {
   return counts;
 }
 
+/** The part of the first text (0 to 1) that is also in the second one. */
+export function alike(first: string, second: string): number {
+  const a = pairs(first);
+  const b = pairs(second);
+  let all = 0;
+  let shared = 0;
+  for (const [pair, n] of a) {
+    all += n;
+    shared += Math.min(n, b.get(pair) || 0);
+  }
+  return all ? shared / all : 1;
+}
+
 /** True when the formatted text still says the same: nothing much added (an answer, for example) and little missing. */
 export function sameWords(before: string, after: string): boolean {
   const a = pairs(before);
