@@ -760,6 +760,7 @@ namespace Teamcriber
         delegate void WinEventProc(IntPtr hook, uint evt, IntPtr hwnd, int obj, int child, uint thread, uint time);
         [DllImport("user32.dll")] static extern bool EnumDisplayMonitors(IntPtr dc, IntPtr clip, MonitorProc proc, IntPtr data);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool GetMonitorInfo(IntPtr monitor, ref MONITORINFOEX info);
+        [DllImport("user32.dll")] static extern int GetMessagePos();
         [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
         [DllImport("user32.dll")] static extern int GetSystemMetrics(int index);
         [DllImport("user32.dll")] static extern bool GetCursorPos(out POINT point);
@@ -849,7 +850,11 @@ namespace Teamcriber
         {
             e.Handled = true;
             RECT at;
-            if (!GetCursorPos(out pressAt) || !GetWindowRect(hwnd, out at)) return;
+            if (!GetWindowRect(hwnd, out at)) return;
+            // Where the button went down, not where the mouse is by now: on a busy PC a quick drag is already further.
+            int point = GetMessagePos();
+            pressAt.X = (short)(point & 0xFFFF);
+            pressAt.Y = (short)((point >> 16) & 0xFFFF);
             pressCentre = (at.Left + at.Right) / 2.0;
             pressTop = at.Top;
             pressed = true;
