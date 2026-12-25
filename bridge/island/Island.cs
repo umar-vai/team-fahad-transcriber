@@ -1,11 +1,14 @@
-// TEAMCRIBER mic island: a small glass pill at the top middle of the screen that records the microphone and the
-// computer's own sound. Started and controlled by the Bridge app (bridge/src/recorder.js) through standard input
+// TEAMCRIBER mic island: a black notch at the top middle of the screen (like the one on an iPhone) that records the
+// microphone and the computer's own sound. It can be dragged anywhere: along the top edge it is a notch, everywhere
+// else a rounded pill. It always stays above every other window. Started and controlled by the Bridge app (bridge/src/recorder.js) through standard input
 // (one JSON command per line) and standard output (one "<event> <json>" line per event).
 //
 // Written for the C# 5 compiler that ships with .NET Framework 4 (csc.exe), so it builds on any Windows PC:
 //   csc /target:winexe /out:TeamcriberIsland.exe /lib:<Framework64>\v4.0.30319\WPF
 //       /r:PresentationFramework.dll /r:PresentationCore.dll /r:WindowsBase.dll /r:System.Xaml.dll Island.cs
 using System;
+using System.Collections.Generic;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
@@ -14,12 +17,11 @@ using System.Text;
 using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
-using System.Windows.Media.Effects;
-using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
 using System.Windows.Threading;
 
@@ -271,12 +273,62 @@ namespace Teamcriber
         public float Level { get { return Math.Max(Mic.Level, Loop.Level); } }
     }
 
+    // ------------------------------------------------------------------ The black shape
+
+    /// <summary>
+    /// Draws the notch (Dock = 1: flat top, small outward curves where it meets the screen edge, round bottom corners),
+    /// the pill (Dock = 0) and every step between them.
+    /// </summary>
+    class NotchShape : FrameworkElement
+    {
+        public const double Ear = 9, BottomRadius = 15;
+        public static readonly DependencyProperty DockProperty = DependencyProperty.Register("Dock", typeof(double), typeof(NotchShape),
+            new FrameworkPropertyMetadata(1.0, FrameworkPropertyMetadataOptions.AffectsRender));
+        public double Dock { get { return (double)GetValue(DockProperty); } set { SetValue(DockProperty, value); } }
+        static readonly Pen Edge = MakeEdge();
+
+        static Pen MakeEdge()
+        {
+            // Only just visible: keeps the black shape apart from a black window behind it.
+            Pen pen = new Pen(new SolidColorBrush(Color.FromArgb(0x30, 0xFF, 0xFF, 0xFF)), 1);
+            pen.Freeze();
+            return pen;
+        }
+
+        protected override void OnRender(DrawingContext dc)
+        {
+            double w = ActualWidth, h = ActualHeight;
+            if (w < 8 || h < 8) return;
+            double dock = Math.Max(0, Math.Min(1, Dock)), t = dock * 2 - 1;
+            double ear = t > 0 ? Ear * t : 0, top = t < 0 ? h / 2 * -t : 0;
+            double b = Math.Min(h / 2, h / 2 + (BottomRadius - h / 2) * dock);
+            double y = t < 0 ? 0.5 : 0;
+            StreamGeometry g = new StreamGeometry();
+            using (StreamGeometryContext c = g.Open())
+            {
+                c.BeginFigure(new Point(top - ear, y), true, false);
+                if (ear > 0) c.ArcTo(new Point(0, ear), new Size(ear, ear), 0, false, SweepDirection.Clockwise, true, true);
+                if (top > 0) c.ArcTo(new Point(0, y + top), new Size(top, top), 0, false, SweepDirection.Counterclockwise, true, true);
+                c.LineTo(new Point(0, h - b), true, true);
+                c.ArcTo(new Point(b, h), new Size(b, b), 0, false, SweepDirection.Counterclockwise, true, true);
+                c.LineTo(new Point(w - b, h), true, true);
+                c.ArcTo(new Point(w, h - b), new Size(b, b), 0, false, SweepDirection.Counterclockwise, true, true);
+                c.LineTo(new Point(w, y + top + ear), true, true);
+                if (ear > 0) c.ArcTo(new Point(w + ear, 0), new Size(ear, ear), 0, false, SweepDirection.Clockwise, true, true);
+                if (top > 0) c.ArcTo(new Point(w - top, y), new Size(top, top), 0, false, SweepDirection.Counterclockwise, true, true);
+                // The top line of the notch lies on the screen edge and has no outline.
+                c.LineTo(new Point(top - ear, y), t < 0, true);
+            }
+            g.Freeze();
+            dc.DrawGeometry(Brushes.Black, Edge, g);
+        }
+    }
+
     // ------------------------------------------------------------------ The island window
 
     class Island : Window
     {
-        const double IdleWidth = 132, RecordWidth = 268, PausedWidth = 236, PillHeight = 40, PillTop = 10, WindowWidth = 420, WindowHeight = 86;
-        static readonly Color Teal = Color.FromRgb(0x3F, 0xD5, 0xB8);
+        const double IdleWidth = 128, RecordWidth = 208, PausedWidth = 250, BodyHeight = 32, WindowWidth = 320, WindowHeight = 44;
         static readonly Color Red = Color.FromRgb(0xFF, 0x4D, 0x5E);
         static readonly Color Amber = Color.FromRgb(0xF6, 0xB9, 0x4C);
 
@@ -285,14 +337,14 @@ namespace Teamcriber
         Session session;
         bool paused;
         bool quitting;
+        int saving;
+        int exitCode;
         string singleAction = "toggle";
         string doubleAction = "pause";
 
-        Border pill, glow, gloss, rim;
-        Image backdrop;
-        Border glassTint;
-        DispatcherTimer backdropTimer;
-        bool backdropOn;
+        Grid pill;
+        NotchShape shape;
+        double bodyWidth = IdleWidth;
         ScaleTransform pillScale;
         TextBlock label;
         System.Windows.Shapes.Path micIcon;
@@ -302,7 +354,7 @@ namespace Teamcriber
         Rectangle[] barShapes = new Rectangle[11];
         double[] barPhase = new double[11];
         readonly Random random = new Random();
-        DispatcherTimer clickTimer, frameTimer, secondTimer, topTimer;
+        DispatcherTimer clickTimer, frameTimer, secondTimer, guardTimer;
         double smoothLevel;
 
         public Island(string tempFolder)
@@ -318,23 +370,19 @@ namespace Teamcriber
             ResizeMode = ResizeMode.NoResize;
             Width = WindowWidth;
             Height = WindowHeight;
+            WindowStartupLocation = WindowStartupLocation.Manual;
             Left = SystemParameters.PrimaryScreenWidth / 2 - Width / 2;
             Top = 0;
             Content = Build();
-            SourceInitialized += delegate { MakeNoActivate(); StartBackdrop(); };
+            SourceInitialized += delegate { StartGuard(); };
 
             clickTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(260) };
             clickTimer.Tick += delegate { clickTimer.Stop(); Run(singleAction); };
             frameTimer = new DispatcherTimer(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(33) };
             frameTimer.Tick += delegate { Animate(); };
-            frameTimer.Start();
             secondTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
             secondTimer.Tick += delegate { if (session != null) { UpdateLabel(); SendState(); } };
             secondTimer.Start();
-            // Full screen programs can push the island down; put it back on top now and then.
-            topTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
-            topTimer.Tick += delegate { Topmost = false; Topmost = true; };
-            topTimer.Start();
             SetLook(false);
         }
 
@@ -344,73 +392,28 @@ namespace Teamcriber
         {
             Grid root = new Grid();
 
-            glow = new Border
+            pill = new Grid
             {
-                Width = IdleWidth, Height = PillHeight, CornerRadius = new CornerRadius(PillHeight / 2),
-                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 10, 0, 0),
-                BorderThickness = new Thickness(3), BorderBrush = new SolidColorBrush(Teal), Opacity = 0,
-                Effect = new BlurEffect { Radius = 16 }, IsHitTestVisible = false,
+                Width = IdleWidth, Height = BodyHeight, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top,
+                Cursor = Cursors.Hand, RenderTransformOrigin = new Point(0.5, 0),
             };
-            root.Children.Add(glow);
-
-            pill = new Border
-            {
-                Width = IdleWidth, Height = PillHeight, CornerRadius = new CornerRadius(PillHeight / 2),
-                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 10, 0, 0),
-                BorderThickness = new Thickness(1), Cursor = Cursors.Hand, ClipToBounds = false,
-                Background = new LinearGradientBrush(Color.FromArgb(0xE0, 0x24, 0x28, 0x30), Color.FromArgb(0xEE, 0x0C, 0x0E, 0x13), 90),
-                BorderBrush = new LinearGradientBrush(Color.FromArgb(0x7A, 0xFF, 0xFF, 0xFF), Color.FromArgb(0x14, 0xFF, 0xFF, 0xFF), 90),
-                Effect = new DropShadowEffect { BlurRadius = 22, ShadowDepth = 4, Direction = 270, Opacity = 0.45, Color = Colors.Black },
-                RenderTransformOrigin = new Point(0.5, 0.5),
-                ToolTip = "TEAMCRIBER mic",
-            };
+            ToolTipService.SetPlacement(pill, PlacementMode.Bottom);
             pillScale = new ScaleTransform(1, 1);
             pill.RenderTransform = pillScale;
-
-            Grid inside = new Grid();
-            // Liquid glass: a blurred, brightened copy of the screen behind the pill (see CaptureBackdrop), a faint tint,
-            // a bright curved rim and a soft light on the upper half. Without the copy (older Windows) the dark fill stays.
-            backdrop = new Image { Stretch = Stretch.Fill, Width = WindowWidth, Height = WindowHeight, HorizontalAlignment = HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, -(PillTop + 1), 0, 0), IsHitTestVisible = false, Visibility = Visibility.Collapsed,
-                Effect = new BlurEffect { Radius = 18, KernelType = KernelType.Gaussian } };
-            inside.Children.Add(backdrop);
-            Border tint = new Border { IsHitTestVisible = false, Visibility = Visibility.Collapsed,
-                Background = new LinearGradientBrush(Color.FromArgb(0x38, 0xFF, 0xFF, 0xFF), Color.FromArgb(0x70, 0x0A, 0x10, 0x18), 90) };
-            inside.Children.Add(tint);
-            glassTint = tint;
-            // Light bending at the edge: a bright rim that is strongest at the top left and bottom right, like a thick glass lens.
-            rim = new Border
-            {
-                CornerRadius = new CornerRadius(PillHeight / 2), IsHitTestVisible = false, BorderThickness = new Thickness(1.5), Margin = new Thickness(0.5),
-                BorderBrush = new LinearGradientBrush(new GradientStopCollection {
-                    new GradientStop(Color.FromArgb(0xE0, 0xFF, 0xFF, 0xFF), 0.0), new GradientStop(Color.FromArgb(0x10, 0xFF, 0xFF, 0xFF), 0.35),
-                    new GradientStop(Color.FromArgb(0x10, 0xFF, 0xFF, 0xFF), 0.65), new GradientStop(Color.FromArgb(0x90, 0xFF, 0xFF, 0xFF), 1.0) }, new Point(0, 0), new Point(1, 1)),
-            };
-            gloss = new Border
-            {
-                CornerRadius = new CornerRadius(PillHeight / 2, PillHeight / 2, 8, 8), Height = PillHeight / 2 - 1, VerticalAlignment = VerticalAlignment.Top,
-                Margin = new Thickness(6, 1, 6, 0), IsHitTestVisible = false,
-                Background = new LinearGradientBrush(Color.FromArgb(0x50, 0xFF, 0xFF, 0xFF), Color.FromArgb(0x00, 0xFF, 0xFF, 0xFF), 90),
-            };
-            inside.Children.Add(gloss);
-            inside.Children.Add(rim);
-            pill.SizeChanged += delegate
-            {
-                double w = Math.Max(1, pill.ActualWidth - 2), h = Math.Max(1, pill.ActualHeight - 2);
-                inside.Clip = new RectangleGeometry(new Rect(0, 0, w, h), h / 2, h / 2);
-            };
+            shape = new NotchShape();
+            pill.Children.Add(shape);
+            Grid inside = new Grid { ClipToBounds = true, IsHitTestVisible = false };
 
             StackPanel row = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
 
-            Grid iconBox = new Grid { Width = 22, Height = 22, Margin = new Thickness(0, 0, 8, 0) };
+            Grid iconBox = new Grid { Width = 22, Height = 22, Margin = new Thickness(0, 0, 6, 0) };
             micIcon = new System.Windows.Shapes.Path
             {
                 Data = Geometry.Parse("M11,2 C9.3,2 8,3.3 8,5 L8,11 C8,12.7 9.3,14 11,14 C12.7,14 14,12.7 14,11 L14,5 C14,3.3 12.7,2 11,2 Z M5,10 C5,13.3 7.7,16 11,16 C14.3,16 17,13.3 17,10 M11,16 L11,20 M8,20 L14,20"),
                 Stroke = Brushes.White, StrokeThickness = 1.7, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round,
                 StrokeLineJoin = PenLineJoin.Round, Fill = Brushes.Transparent, Stretch = Stretch.None,
             };
-            recDot = new Ellipse { Width = 11, Height = 11, Fill = new SolidColorBrush(Red), Visibility = Visibility.Collapsed,
-                Effect = new DropShadowEffect { BlurRadius = 10, ShadowDepth = 0, Color = Red, Opacity = 0.9 } };
+            recDot = new Ellipse { Width = 11, Height = 11, Fill = new SolidColorBrush(Red), Visibility = Visibility.Collapsed };
             pauseIcon = new Grid { Width = 12, Height = 13, Visibility = Visibility.Collapsed };
             pauseIcon.Children.Add(new Rectangle { Width = 4, Height = 13, RadiusX = 1.5, RadiusY = 1.5, Fill = new SolidColorBrush(Amber), HorizontalAlignment = HorizontalAlignment.Left });
             pauseIcon.Children.Add(new Rectangle { Width = 4, Height = 13, RadiusX = 1.5, RadiusY = 1.5, Fill = new SolidColorBrush(Amber), HorizontalAlignment = HorizontalAlignment.Right });
@@ -421,7 +424,7 @@ namespace Teamcriber
 
             label = new TextBlock
             {
-                Foreground = new SolidColorBrush(Color.FromArgb(0xF2, 0xFF, 0xFF, 0xFF)), FontSize = 13.5, FontWeight = FontWeights.SemiBold,
+                Foreground = new SolidColorBrush(Color.FromArgb(0xF2, 0xFF, 0xFF, 0xFF)), FontSize = 13, FontWeight = FontWeights.SemiBold,
                 FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI"), VerticalAlignment = VerticalAlignment.Center, Text = "Record",
             };
             row.Children.Add(label);
@@ -436,12 +439,14 @@ namespace Teamcriber
             }
             row.Children.Add(bars);
             inside.Children.Add(row);
-            pill.Child = inside;
+            pill.Children.Add(inside);
 
             pill.MouseEnter += delegate { Zoom(1.045); };
             pill.MouseLeave += delegate { Zoom(1.0); };
-            pill.MouseLeftButtonDown += delegate { Zoom(0.97); };
-            pill.MouseLeftButtonUp += OnClick;
+            pill.MouseLeftButtonDown += OnPress;
+            pill.MouseMove += OnMove;
+            pill.MouseLeftButtonUp += OnRelease;
+            pill.LostMouseCapture += delegate { EndPress(); };
             pill.ContextMenuOpening += delegate { pill.ContextMenu = BuildMenu(); };
             pill.ContextMenu = BuildMenu();
             root.Children.Add(pill);
@@ -461,9 +466,17 @@ namespace Teamcriber
                 menu.Items.Add(pause);
             }
             menu.Items.Add(new Separator());
+            if (posX != 0.5 || posY != 0 || monitor != "")
+            {
+                MenuItem home = new MenuItem { Header = "Move back to the top middle" };
+                home.Click += delegate { MoveTo(0.5, 0, ""); SendMoved(); };
+                menu.Items.Add(home);
+            }
             MenuItem open = new MenuItem { Header = "Open TEAMCRIBER Bridge" };
             open.Click += delegate { Send("open", "{}"); };
             menu.Items.Add(open);
+            menu.Opened += delegate { menuOpen = true; };
+            menu.Closed += delegate { menuOpen = false; };
             return menu;
         }
 
@@ -479,7 +492,6 @@ namespace Teamcriber
             // A soft spring, like a fluid island growing.
             DoubleAnimation a = new DoubleAnimation(width, TimeSpan.FromMilliseconds(520)) { EasingFunction = new ElasticEase { Oscillations = 1, Springiness = 6, EasingMode = EasingMode.EaseOut } };
             pill.BeginAnimation(WidthProperty, a);
-            glow.BeginAnimation(WidthProperty, a);
         }
 
         void SetLook(bool animate)
@@ -490,11 +502,16 @@ namespace Teamcriber
             recDot.Visibility = recording ? Visibility.Visible : Visibility.Collapsed;
             pauseIcon.Visibility = isPaused ? Visibility.Visible : Visibility.Collapsed;
             bars.Visibility = session != null ? Visibility.Visible : Visibility.Collapsed;
-            ((SolidColorBrush)glow.BorderBrush).Color = recording ? Red : isPaused ? Amber : Teal;
             double width = session == null ? IdleWidth : paused ? PausedWidth : RecordWidth;
-            if (animate) Resize(width); else { pill.Width = width; glow.Width = width; }
+            if (width != bodyWidth || !animate)
+            {
+                bodyWidth = width;
+                if (animate) Resize(width); else { pill.BeginAnimation(WidthProperty, null); pill.Width = width; }
+                Place();
+            }
+            if (session != null) frameTimer.Start(); else { frameTimer.Stop(); smoothLevel = 0; }
             pill.ToolTip = session == null
-                ? "Click: " + Describe(singleAction) + (doubleAction != "none" ? "\nDouble click: " + Describe(doubleAction) : "")
+                ? "Click: " + Describe(singleAction) + (doubleAction != "none" ? "\nDouble click: " + Describe(doubleAction) : "") + "\nDrag: move it anywhere"
                 : (paused ? "Paused. " : "Recording mic and computer sound. ") + "Click: " + Describe(singleAction) + (doubleAction != "none" ? "  ·  Double click: " + Describe(doubleAction) : "");
             UpdateLabel();
             if (recording)
@@ -524,29 +541,26 @@ namespace Teamcriber
             label.Text = paused ? "Paused  " + time : time;
         }
 
-        /// <summary>30 times a second: bars and glow follow the sound.</summary>
+        /// <summary>30 times a second: while recording: the bars follow the sound.</summary>
         void Animate()
         {
             double target = session != null && !paused ? Math.Min(1.0, Math.Sqrt(session.Level) * 1.25) : 0;
             smoothLevel += (target - smoothLevel) * (target > smoothLevel ? 0.55 : 0.18);
-            glow.Opacity = session == null ? 0 : paused ? 0.35 : 0.25 + smoothLevel * 0.75;
             if (session == null) return;
             double now = Environment.TickCount / 1000.0;
             for (int i = 0; i < barShapes.Length; i++)
             {
                 double centre = 1.0 - Math.Abs(i - (barShapes.Length - 1) / 2.0) / (barShapes.Length / 2.0) * 0.55;
                 double wave = 0.55 + 0.45 * Math.Sin(now * 9 + barPhase[i]);
-                double h = paused ? 3 : 3 + 19 * smoothLevel * centre * (0.5 + 0.5 * wave) + random.NextDouble() * 2 * smoothLevel;
-                barShapes[i].Height = Math.Max(3, Math.Min(22, h));
+                double h = paused ? 3 : 3 + 15 * smoothLevel * centre * (0.5 + 0.5 * wave) + random.NextDouble() * 2 * smoothLevel;
+                barShapes[i].Height = Math.Max(3, Math.Min(18, h));
             }
         }
 
         // ---------- Clicks and commands
 
-        void OnClick(object sender, MouseButtonEventArgs e)
+        void OnClick()
         {
-            Zoom(1.045);
-            e.Handled = true;
             if (doubleAction == "none") { Run(singleAction); return; }
             if (clickTimer.IsEnabled) { clickTimer.Stop(); Run(doubleAction); }
             else clickTimer.Start();
@@ -596,6 +610,7 @@ namespace Teamcriber
             if (s == null) return;
             session = null;
             paused = false;
+            saving++;
             s.Clock.Pause();
             SetLook(true);
             SendState();
@@ -609,7 +624,7 @@ namespace Teamcriber
                     Send("error", "{\"message\":" + Json("Nothing was recorded. " + (s.Mic.Error ?? s.Loop.Error ?? "Check that a microphone is connected.")) + "}");
                 Send("saved", "{\"mic\":" + Stream(s.Mic) + ",\"loop\":" + Stream(s.Loop) + ",\"seconds\":" + s.Clock.Seconds.ToString("0.0", CultureInfo.InvariantCulture)
                     + ",\"startedAt\":" + s.StartedAt.ToString(CultureInfo.InvariantCulture) + "}");
-                if (quitting) Dispatcher.BeginInvoke(new Action(delegate { Application.Current.Shutdown(); }));
+                Dispatcher.BeginInvoke(new Action(delegate { saving--; if (quitting && saving == 0) Application.Current.Shutdown(exitCode); }));
             });
         }
 
@@ -634,6 +649,8 @@ namespace Teamcriber
                     string single = Field(line, "single"), dbl = Field(line, "double");
                     if (!string.IsNullOrEmpty(single)) singleAction = single;
                     if (!string.IsNullOrEmpty(dbl)) doubleAction = dbl;
+                    double x, y;
+                    if (Number(Field(line, "x"), out x) && Number(Field(line, "y"), out y)) MoveTo(x, y, Field(line, "monitor") ?? "");
                     SetLook(false);
                     break;
                 case "toggle": Run("toggle"); break;
@@ -648,7 +665,31 @@ namespace Teamcriber
             if (quitting) return;
             quitting = true;
             if (session != null) StopRecording();
-            else Application.Current.Shutdown();
+            else if (saving == 0) Application.Current.Shutdown(exitCode);
+        }
+
+        /// <summary>Something asked the window to close (Alt+F4, another program). Only the Bridge app may close it.</summary>
+        protected override void OnClosing(CancelEventArgs e)
+        {
+            if (!quitting) e.Cancel = true;
+            base.OnClosing(e);
+        }
+
+        /// <summary>
+        /// A problem nobody expected. Most are harmless, so the island stays. When Windows can no longer draw the window
+        /// it would be running but invisible: then it ends with a code that makes the Bridge app start a fresh one.
+        /// </summary>
+        public void Problem(Exception ex)
+        {
+            Send("log", "{\"message\":" + Json("Problem: " + ex.Message) + "}");
+            COMException com = ex as COMException;
+            bool cannotDraw = ex is OutOfMemoryException || (com != null && ((uint)com.ErrorCode & 0xFFFF0000) == 0x88980000);
+            if (!cannotDraw || exitCode != 0) return;
+            exitCode = 3;
+            Thread last = new Thread(delegate () { Thread.Sleep(12000); Environment.Exit(3); });
+            last.IsBackground = true;
+            last.Start();
+            Quit();
         }
 
         // ---------- Output and helpers
@@ -674,6 +715,11 @@ namespace Teamcriber
             return sb.Append('"').ToString();
         }
 
+        static bool Number(string text, out double value)
+        {
+            return double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out value) && value >= 0 && value <= 1;
+        }
+
         /// <summary>Reads a string field from a flat JSON object (the commands are tiny and simple).</summary>
         static string Field(string json, string name)
         {
@@ -688,87 +734,197 @@ namespace Teamcriber
             return end < 0 ? null : json.Substring(start + 1, end - start - 1);
         }
 
-        // ---------- Glass backdrop: a copy of the screen behind the island, refreshed a few times a second.
+        // ---------- Place on the screen (all in screen pixels), dragging, and staying on top
 
-        [StructLayout(LayoutKind.Sequential)]
-        struct BmpHeader { public int Size, Width, Height; public short Planes, BitCount; public int Compression, SizeImage, XPels, YPels, ClrUsed, ClrImportant; }
+        // Where it is: the middle of the island as a part (0..1) of the screen's width, and its top as a part of the free
+        // height. y = 0 is the notch at the top edge. monitor is the display's number, "" for the main screen.
+        double posX = 0.5, posY = 0;
+        string monitor = "";
+        IntPtr hwnd = IntPtr.Zero;
+        bool pressed, dragging, menuOpen;
+        POINT pressAt;
+        double pressCentre, pressTop;
+        WinEventProc foregroundChanged;
 
-        [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr hwnd);
-        [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr hwnd, IntPtr dc);
-        [DllImport("user32.dll")] static extern bool SetWindowDisplayAffinity(IntPtr hwnd, uint affinity);
-        [DllImport("gdi32.dll")] static extern IntPtr CreateCompatibleDC(IntPtr dc);
-        [DllImport("gdi32.dll")] static extern IntPtr CreateCompatibleBitmap(IntPtr dc, int w, int h);
-        [DllImport("gdi32.dll")] static extern IntPtr SelectObject(IntPtr dc, IntPtr obj);
-        [DllImport("gdi32.dll")] static extern bool BitBlt(IntPtr dest, int x, int y, int w, int h, IntPtr src, int sx, int sy, int rop);
-        [DllImport("gdi32.dll")] static extern int GetDIBits(IntPtr dc, IntPtr bmp, uint start, uint lines, byte[] bits, ref BmpHeader info, uint usage);
-        [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr obj);
-        [DllImport("gdi32.dll")] static extern bool DeleteDC(IntPtr dc);
-
-        /// <summary>Hides the island from screen copies (Windows 10 2004 and newer) so it can copy what is behind it without copying itself.</summary>
-        void StartBackdrop()
+        [StructLayout(LayoutKind.Sequential)] struct POINT { public int X, Y; }
+        [StructLayout(LayoutKind.Sequential)] struct RECT { public int Left, Top, Right, Bottom; }
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        struct MONITORINFOEX
         {
-            try
-            {
-                IntPtr hwnd = new WindowInteropHelper(this).Handle;
-                const uint WDA_EXCLUDEFROMCAPTURE = 0x11;
-                if (!SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)) return;
-                backdropTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
-                backdropTimer.Tick += delegate { CaptureBackdrop(); };
-                backdropTimer.Start();
-                CaptureBackdrop();
-            }
-            catch (Exception) { }
+            public int Size; public RECT Monitor, Work; public int Flags;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string Device;
         }
+        class Display { public RECT Area; public string Number; public bool Primary; }
 
-        void CaptureBackdrop()
-        {
-            IntPtr screen = IntPtr.Zero, mem = IntPtr.Zero, bmp = IntPtr.Zero;
-            try
-            {
-                PresentationSource source = PresentationSource.FromVisual(this);
-                if (source == null || source.CompositionTarget == null) return;
-                double sx = source.CompositionTarget.TransformToDevice.M11, sy = source.CompositionTarget.TransformToDevice.M22;
-                int x = (int)Math.Round(Left * sx), y = (int)Math.Round(Top * sy), w = (int)Math.Round(WindowWidth * sx), h = (int)Math.Round(WindowHeight * sy);
-                if (w < 8 || h < 8) return;
-                screen = GetDC(IntPtr.Zero);
-                mem = CreateCompatibleDC(screen);
-                bmp = CreateCompatibleBitmap(screen, w, h);
-                IntPtr old = SelectObject(mem, bmp);
-                bool ok = BitBlt(mem, 0, 0, w, h, screen, x, y, 0x00CC0020);
-                SelectObject(mem, old);
-                if (!ok) return;
-                BmpHeader info = new BmpHeader { Size = 40, Width = w, Height = -h, Planes = 1, BitCount = 32, Compression = 0 };
-                byte[] bits = new byte[w * h * 4];
-                if (GetDIBits(mem, bmp, 0, (uint)h, bits, ref info, 0) == 0) return;
-                BitmapSource image = BitmapSource.Create(w, h, 96, 96, PixelFormats.Bgr32, null, bits, w * 4);
-                image.Freeze();
-                backdrop.Source = image;
-                if (!backdropOn)
-                {
-                    backdropOn = true;
-                    backdrop.Visibility = Visibility.Visible;
-                    glassTint.Visibility = Visibility.Visible;
-                    pill.Background = Brushes.Transparent;
-                }
-            }
-            catch (Exception) { }
-            finally
-            {
-                if (bmp != IntPtr.Zero) DeleteObject(bmp);
-                if (mem != IntPtr.Zero) DeleteDC(mem);
-                if (screen != IntPtr.Zero) ReleaseDC(IntPtr.Zero, screen);
-            }
-        }
-
+        delegate bool MonitorProc(IntPtr monitor, IntPtr dc, IntPtr rect, IntPtr data);
+        delegate void WinEventProc(IntPtr hook, uint evt, IntPtr hwnd, int obj, int child, uint thread, uint time);
+        [DllImport("user32.dll")] static extern bool EnumDisplayMonitors(IntPtr dc, IntPtr clip, MonitorProc proc, IntPtr data);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool GetMonitorInfo(IntPtr monitor, ref MONITORINFOEX info);
+        [DllImport("user32.dll")] static extern bool GetCursorPos(out POINT point);
+        [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
+        [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int w, int h, uint flags);
+        [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+        [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hwnd);
+        [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hwnd, int command);
+        [DllImport("user32.dll")] static extern IntPtr SetWinEventHook(uint min, uint max, IntPtr module, WinEventProc proc, uint process, uint thread, uint flags);
         [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr hwnd, int index);
         [DllImport("user32.dll")] static extern int SetWindowLong(IntPtr hwnd, int index, int value);
 
-        /// <summary>Clicking the island must not take the focus away from the program the person is typing in.</summary>
-        void MakeNoActivate()
+        static List<Display> Displays()
         {
-            IntPtr hwnd = new WindowInteropHelper(this).Handle;
+            List<Display> list = new List<Display>();
+            EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, delegate (IntPtr m, IntPtr dc, IntPtr r, IntPtr data)
+            {
+                MONITORINFOEX info = new MONITORINFOEX();
+                info.Size = Marshal.SizeOf(typeof(MONITORINFOEX));
+                if (GetMonitorInfo(m, ref info))
+                {
+                    string number = "";
+                    foreach (char c in info.Device ?? "") if (c >= '0' && c <= '9') number += c;
+                    list.Add(new Display { Area = info.Monitor, Number = number, Primary = (info.Flags & 1) != 0 });
+                }
+                return true;
+            }, IntPtr.Zero);
+            return list;
+        }
+
+        /// <summary>Screen pixels per WPF unit (display scaling).</summary>
+        double PixelScale()
+        {
+            PresentationSource source = PresentationSource.FromVisual(this);
+            return source == null || source.CompositionTarget == null ? 1 : source.CompositionTarget.TransformToDevice.M11;
+        }
+
+        /// <summary>
+        /// Puts the window at its place and above all others. Runs after every change and once a second, so it also
+        /// comes back after a new screen size, an unplugged monitor, or another program covering or hiding it.
+        /// </summary>
+        void Place()
+        {
+            if (hwnd == IntPtr.Zero) return;
+            Display on = null;
+            foreach (Display d in Displays())
+            {
+                if (monitor != "" && d.Number == monitor) { on = d; break; }
+                if (d.Primary || on == null) on = d;
+            }
+            // No screen at this moment (sleeping, being plugged in): the next round finds it.
+            if (on == null) return;
+            double scale = PixelScale(), width = on.Area.Right - on.Area.Left, height = on.Area.Bottom - on.Area.Top;
+            double half = (bodyWidth / 2 + (posY == 0 ? NotchShape.Ear : 1)) * scale;
+            double centre = Math.Max(half, Math.Min(width - half, posX * width));
+            int left = (int)Math.Round(on.Area.Left + centre - WindowWidth * scale / 2);
+            int top = (int)Math.Round(on.Area.Top + posY * (height - (BodyHeight + 1) * scale));
+            const uint NOSIZE = 0x1, NOZORDER = 0x4, NOACTIVATE = 0x10, NOOWNERZORDER = 0x200;
+            // Its own menu may lie over it.
+            SetWindowPos(hwnd, new IntPtr(-1), left, top, 0, 0, NOSIZE | NOACTIVATE | NOOWNERZORDER | (menuOpen ? NOZORDER : 0));
+        }
+
+        void MoveTo(double x, double y, string display)
+        {
+            if (dragging) return;
+            posX = x; posY = y; monitor = display;
+            Dock(y == 0);
+            Place();
+        }
+
+        void Dock(bool notch)
+        {
+            double to = notch ? 1 : 0;
+            if (docked == notch) return;
+            docked = notch;
+            shape.BeginAnimation(NotchShape.DockProperty, new DoubleAnimation(to, TimeSpan.FromMilliseconds(180)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
+        }
+        bool docked = true;
+
+        void SendMoved()
+        {
+            Send("moved", "{\"x\":" + posX.ToString("0.#####", CultureInfo.InvariantCulture) + ",\"y\":" + posY.ToString("0.#####", CultureInfo.InvariantCulture)
+                + ",\"monitor\":" + Json(monitor) + "}");
+        }
+
+        void OnPress(object sender, MouseButtonEventArgs e)
+        {
+            e.Handled = true;
+            RECT at;
+            if (!GetCursorPos(out pressAt) || !GetWindowRect(hwnd, out at)) return;
+            pressCentre = (at.Left + at.Right) / 2.0;
+            pressTop = at.Top;
+            pressed = pill.CaptureMouse();
+            Zoom(0.97);
+        }
+
+        void OnMove(object sender, MouseEventArgs e)
+        {
+            POINT now;
+            if (!pressed || !GetCursorPos(out now)) return;
+            double scale = PixelScale(), dx = now.X - pressAt.X, dy = now.Y - pressAt.Y;
+            if (!dragging)
+            {
+                // A hand that shakes a little while clicking is still a click.
+                if (Math.Sqrt(dx * dx + dy * dy) < 6 * scale) return;
+                dragging = true;
+                Zoom(1.0);
+            }
+            foreach (Display d in Displays())
+            {
+                RECT a = d.Area;
+                if (now.X < a.Left || now.X >= a.Right || now.Y < a.Top || now.Y >= a.Bottom) continue;
+                double width = a.Right - a.Left, free = a.Bottom - a.Top - (BodyHeight + 1) * scale;
+                double x = pressCentre + dx - a.Left, y = pressTop + dy - a.Top;
+                // Near the top edge it becomes the notch, and near the middle of that edge it snaps to the middle.
+                if (y < 16 * scale) { y = 0; if (Math.Abs(x - width / 2) < 32 * scale) x = width / 2; }
+                posX = Math.Max(0, Math.Min(1, x / width));
+                posY = Math.Max(0, Math.Min(1, y / free));
+                monitor = d.Primary ? "" : d.Number;
+                Dock(posY == 0);
+                Place();
+                break;
+            }
+        }
+
+        void OnRelease(object sender, MouseButtonEventArgs e)
+        {
+            e.Handled = true;
+            bool click = pressed && !dragging;
+            EndPress();
+            if (click) { Zoom(1.045); OnClick(); }
+        }
+
+        void EndPress()
+        {
+            if (!pressed) return;
+            bool moved = dragging;
+            pressed = dragging = false;
+            pill.ReleaseMouseCapture();
+            Zoom(1.0);
+            if (moved) SendMoved();
+        }
+
+        void StartGuard()
+        {
+            hwnd = new WindowInteropHelper(this).Handle;
+            Guard();
+            guardTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+            guardTimer.Tick += delegate { Guard(); };
+            guardTimer.Start();
+            // At once when the person switches to another window. The field keeps the callback alive.
+            foregroundChanged = delegate { Dispatcher.BeginInvoke(new Action(Guard)); };
+            const uint EVENT_SYSTEM_FOREGROUND = 0x3;
+            SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, IntPtr.Zero, foregroundChanged, 0, 0, 0);
+        }
+
+        /// <summary>Keeps the island visible, in place and on top, without ever taking the focus from another program.</summary>
+        void Guard()
+        {
+            if (quitting) return;
+            // Clicking the island must not take the focus away from the program the person is typing in.
             const int GWL_EXSTYLE = -20, WS_EX_NOACTIVATE = 0x08000000, WS_EX_TOOLWINDOW = 0x80;
-            SetWindowLong(hwnd, GWL_EXSTYLE, GetWindowLong(hwnd, GWL_EXSTYLE) | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW);
+            int style = GetWindowLong(hwnd, GWL_EXSTYLE), wanted = style | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+            if (style != wanted) SetWindowLong(hwnd, GWL_EXSTYLE, wanted);
+            const int SW_SHOWNOACTIVATE = 4;
+            if (IsLoaded && (IsIconic(hwnd) || !IsWindowVisible(hwnd))) ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            Place();
         }
     }
 
@@ -787,9 +943,18 @@ namespace Teamcriber
             bool created;
             using (Mutex single = new Mutex(true, "Local\\TeamcriberIsland", out created))
             {
-                if (!created) return 0;
+                // The island of a Bridge that was just closed or updated may still be saving: wait for it, and only then
+                // remove it. Leaving here instead would leave the person without any island.
+                if (!created && !Wait(single, 12000))
+                {
+                    EndOthers();
+                    if (!Wait(single, 5000)) return 4;
+                }
+                // Drawn by the processor: a graphics driver that restarts (sleep, update) can not make the window vanish.
+                RenderOptions.ProcessRenderMode = RenderMode.SoftwareOnly;
                 Application app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
                 Island island = new Island(temp);
+                app.DispatcherUnhandledException += delegate (object sender, DispatcherUnhandledExceptionEventArgs e) { e.Handled = true; island.Problem(e.Exception); };
                 // Commands from the Bridge app, one per line. When the Bridge app is gone, the island goes too.
                 Thread reader = new Thread(delegate ()
                 {
@@ -819,9 +984,24 @@ namespace Teamcriber
                 }
                 island.Show();
                 island.Send("ready", "{}");
-                app.Run();
+                return app.Run();
             }
-            return 0;
+        }
+
+        static bool Wait(Mutex mutex, int ms)
+        {
+            try { return mutex.WaitOne(ms); }
+            catch (AbandonedMutexException) { return true; }
+        }
+
+        static void EndOthers()
+        {
+            Process me = Process.GetCurrentProcess();
+            foreach (Process p in Process.GetProcessesByName(me.ProcessName))
+            {
+                try { if (p.Id != me.Id && p.SessionId == me.SessionId) { p.Kill(); p.WaitForExit(3000); } }
+                catch (Exception) { }
+            }
         }
     }
 }

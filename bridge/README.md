@@ -28,7 +28,7 @@ Managers make join codes on the website: **Auto, Bridge PCs, Add a computer**.
 
 Settings, **Glass effect** (off by default). When it is on, each place has its own switch: window background
 (Windows 11 acrylic, the desktop shows through), side bar, cards and panels, connect screen and the wallpaper cards.
-The **mic island** at the top of the screen is always glass, for everyone.
+The **mic island** is not part of this: it is always plain black, like the notch of an iPhone.
 
 ## How it works
 
@@ -47,7 +47,7 @@ The window has six pages, in simple English:
 - **Activity:** the file being transcribed, the queue, finished and failed files, and the technical log.
 - **History:** every file this PC has sent, newest first: the file name, when it was sent, the recording date, length, words and score, and whether it was transcribed or failed (with the reason). Click a file to read its **full transcript**, copy it or save it as a .txt file. Files being transcribed right now and files waiting in line are shown at the top. Search by file name. The list comes from the website (`/api/bridge/files`), so it also shows files sent before this version and survives a reinstall; a PC only ever sees its own files. Offline, the list this PC keeps is shown (names only).
 - **Live voice:** press Start and speak: the words appear while you speak, and are corrected and formatted at each short pause. The text can be copied at once and is saved in History under "Live voice" (for a team PC, the team's managers can read it there, like every transcript). It gets no sheet row, no score and does not count in the numbers or the rank. The audio goes straight from the window to Gemini with a single-use token from the website (`/api/bridge/live`). The engine is `bridge/src/live-engine.js`, an exact copy of `web/src/scripts/live-engine.js`: change the website's file and copy it here (a test compares them).
-- **Mic recorder:** shows a small glass "island" at the top middle of the screen that records the microphone **and** the computer's sound (both sides of an online call). One click starts or stops, a double click pauses (both can be changed). It stays on screen when the window is closed and moves with the Bridge in the tray. Recordings are saved as MP3 named `Mic recording <date time>.mp3`, by default into the watched folder, so they are transcribed and scored automatically. Program: `bridge/island/Island.cs` (WPF + WASAPI, built by the Windows workflow with the C# compiler that ships with Windows).
+- **Mic recorder:** shows a small black "island", shaped like the notch of an iPhone, at the top middle of the screen that records the microphone **and** the computer's sound (both sides of an online call). One click starts or stops, a double click pauses (both can be changed). It can be dragged anywhere (a notch along the top edge, a rounded pill elsewhere; near the top middle it snaps back into place), and the place is remembered. It stays above every other window and on screen when the window is closed; if it is ever hidden or stopped, it comes back by itself. Only a game in exclusive full screen can cover it. It is visible in screenshots and screen sharing. Recordings are saved as MP3 named `Mic recording <date time>.mp3`, by default into the watched folder, so they are transcribed and scored automatically. Program: `bridge/island/Island.cs` (WPF + WASAPI, built by the Windows workflow with the C# compiler that ships with Windows).
 - **Wallpaper:** puts the rank, numbers and scores on the Windows desktop wallpaper and updates it 2 or 3 times a day (9:00 and 17:00, or 9:00, 13:00 and 18:00). Seven styles to choose from: Aurora, Midnight, Sunset, Forest, Graphite, Daylight and Blossom, with glass cards when that glass switch is on. The picture is drawn by the app itself (an invisible window of its own engine), so it works on every PC without a browser. Turning it off puts the person's own wallpaper back.
 - **Settings:** rename the computer (the website gets the new name at once), folder, Google Sheet switch, automatic updates, disconnect.
 
@@ -91,7 +91,7 @@ Layout: `electron/main.js` (window, tray, `teamcriber://` links, wallpaper drawi
 The installer is built by `.github/workflows/bridge-windows.yml`: `scripts/stage.mjs` makes the program folder from
 Electron, the mic island is compiled, ffmpeg is added, and Inno Setup (`bridge/windows/TeamFahadBridge.iss`) packs it.
 The workflow also starts the app (checks its page and draws a test wallpaper), installs the installer silently on a
-Windows runner, checks that the app answers and uninstalls it, so a broken installer fails the build.
+Windows runner, tests the mic island on a real screen (`test/island-smoke.ps1`), checks that the app answers and uninstalls it, so a broken installer fails the build.
 
 Server side: `web/src/lib/bridge.ts`, `web/src/pages/api/bridge/*` (join codes: `join.ts`, managed from `devices.ts`;
 the join link page is `web/src/pages/bridge/join.astro`), migrations `web/migrations/0006_bridge.sql`,
