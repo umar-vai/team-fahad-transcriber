@@ -38,7 +38,9 @@ function Wait-For([string]$what, [scriptblock]$check, [int]$seconds = 8) {
     Start-Sleep -Milliseconds 100
   }
   $r = Rect
-  throw "Failed: $what (window at $($r.Left),$($r.Top) to $($r.Right),$($r.Bottom); said: $([W]::Lines.ToArray() -join ' | '))"
+  Write-Host "Window at $($r.Left),$($r.Top) to $($r.Right),$($r.Bottom); said:"
+  [W]::Lines.ToArray() | ForEach-Object { Write-Host "  $_" }
+  throw "Failed: $what"
 }
 function Shot([string]$name) {
   $r = Rect

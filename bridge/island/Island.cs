@@ -354,7 +354,7 @@ namespace Teamcriber
         Rectangle[] barShapes = new Rectangle[11];
         double[] barPhase = new double[11];
         readonly Random random = new Random();
-        DispatcherTimer clickTimer, frameTimer, secondTimer, guardTimer;
+        DispatcherTimer clickTimer, frameTimer, secondTimer, guardTimer, dragTimer;
         double smoothLevel;
 
         public Island(string tempFolder)
@@ -380,6 +380,8 @@ namespace Teamcriber
             clickTimer.Tick += delegate { clickTimer.Stop(); Run(singleAction); };
             frameTimer = new DispatcherTimer(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(33) };
             frameTimer.Tick += delegate { Animate(); };
+            dragTimer = new DispatcherTimer(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(12) };
+            dragTimer.Tick += delegate { FollowMouse(); };
             secondTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
             secondTimer.Tick += delegate { if (session != null) { UpdateLabel(); SendState(); } };
             secondTimer.Start();
@@ -444,9 +446,7 @@ namespace Teamcriber
             pill.MouseEnter += delegate { Zoom(1.045); };
             pill.MouseLeave += delegate { Zoom(1.0); };
             pill.MouseLeftButtonDown += OnPress;
-            pill.MouseMove += OnMove;
             pill.MouseLeftButtonUp += OnRelease;
-            pill.LostMouseCapture += delegate { EndPress(); };
             pill.ContextMenuOpening += delegate { pill.ContextMenu = BuildMenu(); };
             pill.ContextMenu = BuildMenu();
             root.Children.Add(pill);
@@ -760,6 +760,8 @@ namespace Teamcriber
         delegate void WinEventProc(IntPtr hook, uint evt, IntPtr hwnd, int obj, int child, uint thread, uint time);
         [DllImport("user32.dll")] static extern bool EnumDisplayMonitors(IntPtr dc, IntPtr clip, MonitorProc proc, IntPtr data);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool GetMonitorInfo(IntPtr monitor, ref MONITORINFOEX info);
+        [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
+        [DllImport("user32.dll")] static extern int GetSystemMetrics(int index);
         [DllImport("user32.dll")] static extern bool GetCursorPos(out POINT point);
         [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
         [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int w, int h, uint flags);
@@ -850,14 +852,34 @@ namespace Teamcriber
             if (!GetCursorPos(out pressAt) || !GetWindowRect(hwnd, out at)) return;
             pressCentre = (at.Left + at.Right) / 2.0;
             pressTop = at.Top;
-            pressed = pill.CaptureMouse();
+            pressed = true;
+            pill.CaptureMouse();
             Zoom(0.97);
+            dragTimer.Start();
         }
 
-        void OnMove(object sender, MouseEventArgs e)
+        /// <summary>
+        /// Is the button still down? Windows can take the mouse capture away in the middle of a drag (this window never
+        /// has the focus), so the button itself is asked too.
+        /// </summary>
+        bool Held()
+        {
+            const int SM_SWAPBUTTON = 23, VK_LBUTTON = 1, VK_RBUTTON = 2;
+            return pill.IsMouseCaptured || (GetAsyncKeyState(GetSystemMetrics(SM_SWAPBUTTON) != 0 ? VK_RBUTTON : VK_LBUTTON) & 0x8000) != 0;
+        }
+
+        /// <summary>Many times a second while the button is down: the island follows the mouse.</summary>
+        void FollowMouse()
+        {
+            if (!pressed) { dragTimer.Stop(); return; }
+            if (!Held()) { Release(); return; }
+            Drag();
+        }
+
+        void Drag()
         {
             POINT now;
-            if (!pressed || !GetCursorPos(out now)) return;
+            if (!GetCursorPos(out now)) return;
             double scale = PixelScale(), dx = now.X - pressAt.X, dy = now.Y - pressAt.Y;
             if (!dragging)
             {
@@ -886,19 +908,19 @@ namespace Teamcriber
         void OnRelease(object sender, MouseButtonEventArgs e)
         {
             e.Handled = true;
-            bool click = pressed && !dragging;
-            EndPress();
-            if (click) { Zoom(1.045); OnClick(); }
+            if (pressed) Drag();
+            Release();
         }
 
-        void EndPress()
+        void Release()
         {
             if (!pressed) return;
             bool moved = dragging;
             pressed = dragging = false;
+            dragTimer.Stop();
             pill.ReleaseMouseCapture();
             Zoom(1.0);
-            if (moved) SendMoved();
+            if (moved) SendMoved(); else OnClick();
         }
 
         void StartGuard()
