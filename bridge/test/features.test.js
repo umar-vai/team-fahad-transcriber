@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -90,6 +92,71 @@ test("recorder settings: clicks, folder and Windows-only switch", () => {
   assert.equal(rec.view().folder, other);
   assert.equal(rec.view().customFolder, true);
   assert.equal(rec.busy, false);
+});
+
+test("the mic island comes back whatever ends it, and remembers where it was dragged", async () => {
+  const dir = tmp();
+  const exe = path.join(dir, "island.exe");
+  fs.writeFileSync(exe, "");
+  const store = new Store(dir);
+  const started = [];
+  const start = () => {
+    const child = Object.assign(new EventEmitter(), { pid: 1, stdout: new PassThrough(), stdin: new PassThrough(), sent: [] });
+    child.stdin.on("data", (d) => child.sent.push(...String(d).trim().split("\n").map((l) => JSON.parse(l))));
+    started.push(child);
+    return child;
+  };
+  const until = async (n) => {
+    for (let i = 0; i < 200 && started.length < n; i++) await new Promise((r) => setTimeout(r, 5));
+    assert.equal(started.length, n);
+  };
+  const rec = new Recorder(store, { platform: "win32", exe, start, retryMs: 0.1 });
+  rec.update({ enabled: true });
+  await until(1);
+  await new Promise((r) => setTimeout(r, 5));
+  const { cmd, x, y, monitor } = started[0].sent[0];
+  assert.deepEqual({ cmd, x, y, monitor }, { cmd: "config", x: "0.5", y: "0", monitor: "" }, "a notch at the top middle by default");
+  assert.equal(rec.view().moved, false);
+
+  // More often than the old limit of 5, and also after a clean exit (another copy was still closing).
+  for (let n = 1; n <= 8; n++) {
+    started[n - 1].emit("exit", n % 2 ? 0 : 1);
+    await until(n + 1);
+  }
+  // It could not start at all: only "error" comes, never "exit".
+  started[8].pid = undefined;
+  started[8].emit("error", new Error("blocked"));
+  await until(10);
+
+  // Switched off and on again before the old one has closed.
+  rec.update({ enabled: false });
+  rec.update({ enabled: true });
+  assert.equal(started.length, 10);
+  started[9].emit("exit", 0);
+  await until(11);
+
+  rec.onLine('moved {"x":0.25,"y":0.8,"monitor":"2"}');
+  rec.onLine('moved {"x":7,"y":"a","monitor":"2"}');
+  assert.deepEqual(new Store(dir).config.recorder.place, { x: 0.25, y: 0.8, monitor: "2" });
+  assert.equal(rec.view().moved, true);
+  rec.update({ single: "pause" });
+  assert.equal(rec.view().moved, true, "other settings keep the place");
+  rec.update({ resetPlace: true });
+  assert.equal(rec.view().moved, false);
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(started[10].sent.at(-1).x, "0.5");
+
+  // Switched off, or the app closes: it stays away.
+  rec.update({ enabled: false });
+  started[10].emit("exit", 0);
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(started.length, 11);
+  rec.update({ enabled: true });
+  await until(12);
+  rec.stop();
+  started[11].emit("exit", 0);
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(started.length, 12);
 });
 
 test("mic and computer sound are mixed into one MP3", { skip: !hasFfmpeg && "ffmpeg not installed" }, async () => {

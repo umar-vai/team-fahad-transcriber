@@ -81,18 +81,15 @@ jobs:
             "$root\bridge\island\Island.cs"
           if ($LASTEXITCODE -ne 0) { throw "The mic island did not compile." }
           Get-Item "$out\TeamcriberIsland.exe" | Select-Object Name, Length
-      - name: Start the mic island once (smoke test)
-        shell: pwsh
-        continue-on-error: true
-        run: |
-          $psi = New-Object System.Diagnostics.ProcessStartInfo (Resolve-Path "dist\stage\resources\app\island\TeamcriberIsland.exe").Path, "--temp `"$env:RUNNER_TEMP`""
-          $psi.UseShellExecute = $false; $psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true
-          $p = [System.Diagnostics.Process]::Start($psi)
-          $read = $p.StandardOutput.ReadLineAsync()
-          if (-not $read.Wait(15000)) { $p.Kill(); throw "The island did not answer." }
-          Write-Host "Island said: $($read.Result)"
-          $p.StandardInput.WriteLine('{"cmd":"quit"}')
-          if (-not $p.WaitForExit(10000)) { $p.Kill(); throw "The island did not quit." }
+      - name: Test the mic island on the screen (place, always on top, dragging, recording)
+        shell: powershell
+        timeout-minutes: 5
+        run: ./bridge/test/island-smoke.ps1 -Exe (Resolve-Path "dist/stage/resources/app/island/TeamcriberIsland.exe").Path
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: island-smoke
+          path: ${{ runner.temp }}/island-*.png
       - name: Check audio decoding and MP3 encoding with the staged ffmpeg
         shell: pwsh
         run: |

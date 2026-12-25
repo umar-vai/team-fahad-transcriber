@@ -1,6 +1,7 @@
 /**
- * The mic recorder. A small always-on-top "island" at the top middle of the screen (TeamcriberIsland.exe, built from
- * bridge/island/Island.cs) records the microphone and the computer's own sound (WASAPI loopback) while it is on.
+ * The mic recorder. A small always-on-top "island" (TeamcriberIsland.exe, built from bridge/island/Island.cs), a
+ * notch at the top middle of the screen unless the person drags it elsewhere, records the microphone and the
+ * computer's own sound (WASAPI loopback) while it is on.
  * One click starts or stops, a double click pauses (both can be changed in the app). When a recording stops, the
  * two raw streams are mixed here with ffmpeg into one MP3 named "Mic recording <date time>.mp3" in the chosen folder
  * (by default the watched folder, so it is transcribed and scored like any other call).
@@ -16,6 +17,12 @@ import { RECORDING_PREFIX } from "./processor.js";
 import { log } from "./log.js";
 
 export const ACTIONS = { toggle: "Start or stop recording", pause: "Pause or resume", open: "Open the Bridge window", none: "Do nothing" };
+/** The notch at the top middle of the main screen. x and y are parts (0 to 1) of the screen, monitor a display number. */
+const HOME = { x: 0.5, y: 0, monitor: "" };
+const part = (value) => typeof value === "number" && value >= 0 && value <= 1;
+function placeOf(raw) {
+  return raw && part(raw.x) && part(raw.y) ? { x: raw.x, y: raw.y, monitor: /^\d{1,4}$/.test(raw.monitor) ? String(raw.monitor) : "" } : { ...HOME };
+}
 const RAW_FORMATS = new Set(["f32le", "s16le", "s24le", "s32le"]);
 
 export const islandPath = () => path.join(APP_DIR, "island", "TeamcriberIsland.exe");
@@ -68,15 +75,19 @@ function moveInto(file, folder) {
 }
 
 export class Recorder {
-  constructor(store, { onOpen = () => {}, platform = process.platform, exe = islandPath() } = {}) {
+  constructor(store, { onOpen = () => {}, platform = process.platform, exe = islandPath(), start = spawn, retryMs = 1000 } = {}) {
     this.store = store;
     this.onOpen = onOpen;
     this.platform = platform;
     this.exe = exe;
+    this.spawn = start;
+    this.retryMs = retryMs;
     this.temp = path.join(store.dir, "recording");
     this.child = null;
     this.state = { running: false, recording: "idle", elapsed: 0, lastSaved: null, error: null, saving: false };
     this.restarts = 0;
+    this.retry = null;
+    this.stopped = false;
   }
 
   get config() {
@@ -101,6 +112,7 @@ export class Recorder {
       single: c.single,
       double: c.double,
       actions: ACTIONS,
+      moved: Object.keys(HOME).some((k) => placeOf(c.place)[k] !== HOME[k]),
       ...this.state,
     };
   }
@@ -114,6 +126,7 @@ export class Recorder {
       if (folder && !(fs.existsSync(folder) && fs.statSync(folder).isDirectory())) throw new Error("This folder does not exist on this PC.");
       next.folder = folder;
     }
+    if (patch.resetPlace) next.place = { ...HOME };
     if (patch.enabled !== undefined) next.enabled = Boolean(patch.enabled);
     if (next.enabled && !this.view().supported) throw new Error(this.platform === "win32" ? "The recorder is missing. Update the Bridge app." : "The recorder works on Windows only.");
     this.store.saveConfig({ recorder: next });
@@ -129,7 +142,14 @@ export class Recorder {
       // A recording that is running is saved first; the island closes itself after "saved".
       this.send({ cmd: "quit" });
     }
-    this.send({ cmd: "config", single: c.single, double: c.double });
+    this.sendConfig();
+  }
+
+  /** The click settings and the place on the screen. The island reads text values only. */
+  sendConfig() {
+    const c = this.config;
+    const place = placeOf(c.place);
+    this.send({ cmd: "config", single: c.single, double: c.double, x: String(place.x), y: String(place.y), monitor: place.monitor });
   }
 
   start() {
@@ -154,9 +174,23 @@ export class Recorder {
   }
 
   launch() {
-    if (!this.view().supported) return;
+    clearTimeout(this.retry);
+    if (this.stopped) return;
+    if (!this.view().supported) {
+      // On Windows the program can be missing for a moment (an update, a virus scanner): look again later.
+      if (this.platform === "win32") this.relaunchLater();
+      return;
+    }
     fs.mkdirSync(this.temp, { recursive: true });
-    const child = spawn(this.exe, ["--temp", this.temp, "--parent", String(process.pid)], { windowsHide: false, stdio: ["pipe", "pipe", "ignore"] });
+    let child;
+    try {
+      child = this.spawn(this.exe, ["--temp", this.temp, "--parent", String(process.pid)], { windowsHide: false, stdio: ["pipe", "pipe", "ignore"] });
+    } catch (error) {
+      this.state.error = `The mic island could not start (${error.message}).`;
+      log(this.state.error);
+      return this.relaunchLater();
+    }
+    const startedAt = Date.now();
     this.child = child;
     this.state.running = true;
     this.state.error = null;
@@ -169,22 +203,38 @@ export class Recorder {
       for (const line of lines) this.onLine(line.trim());
     });
     child.stdin.on("error", () => {});
-    child.on("error", (error) => {
-      this.state.error = `The mic island could not start (${error.message}).`;
-      log(this.state.error);
-    });
-    child.on("exit", (code) => {
+    // "exit" does not come when the program could not start, so both events end here, once.
+    let over = false;
+    const ended = (code) => {
+      if (over) return;
+      over = true;
       if (this.child === child) this.child = null;
       this.state.running = false;
       this.state.recording = "idle";
-      // Still switched on: it crashed or was closed from the Task Manager. Start it again (a few times).
-      if (this.config.enabled && code !== 0 && this.restarts < 5) {
-        this.restarts++;
+      // It must be on the screen as long as it is switched on, whatever ended it (a crash, the Task Manager, being
+      // switched off and on again quickly): start it again, slower each time when it keeps ending at once.
+      if (Date.now() - startedAt > 60_000) this.restarts = 0;
+      if (this.config.enabled && !this.stopped) {
         log(`The mic island stopped (code ${code}). Starting it again.`);
-        setTimeout(() => this.sync(), 3000).unref?.();
+        this.relaunchLater();
       }
+    };
+    child.on("error", (error) => {
+      // Also raised for a failed kill of a running program: only a program that never started has ended.
+      if (child.pid) return;
+      this.state.error = `The mic island could not start (${error.message}).`;
+      log(this.state.error);
+      ended("none");
     });
-    this.send({ cmd: "config", single: this.config.single, double: this.config.double });
+    child.on("exit", ended);
+    this.sendConfig();
+  }
+
+  relaunchLater() {
+    clearTimeout(this.retry);
+    const wait = Math.min(30, 2 ** Math.min(this.restarts++, 5)) * this.retryMs;
+    this.retry = setTimeout(() => this.config.enabled && !this.child && this.launch(), wait);
+    this.retry.unref?.();
   }
 
   onLine(line) {
@@ -198,7 +248,9 @@ export class Recorder {
     if (event === "state") {
       this.state.recording = ["recording", "paused"].includes(data.state) ? data.state : "idle";
       this.state.elapsed = Number(data.elapsed) || 0;
-      if (data.state === "recording") this.restarts = 0;
+    } else if (event === "moved") {
+      // The person dragged it: remember the place for the next start.
+      if (part(data.x) && part(data.y)) this.store.saveConfig({ recorder: { ...this.config, place: placeOf(data) } });
     } else if (event === "saved") {
       this.finish(data).catch(() => {});
     } else if (event === "error") {
@@ -233,6 +285,8 @@ export class Recorder {
   }
 
   stop() {
+    this.stopped = true;
+    clearTimeout(this.retry);
     this.send({ cmd: "quit" });
   }
 }

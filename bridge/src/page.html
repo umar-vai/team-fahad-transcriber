@@ -211,12 +211,15 @@
   .modal .sheet .text .seg-line small { color: var(--muted); margin-right: 8px; font-variant-numeric: tabular-nums; }
 
   /* Recorder */
-  .island-demo { height: 132px; border-radius: 14px; position: relative; overflow: hidden; display: grid; place-items: start center; padding-top: 18px;
+  .island-demo { height: 132px; border-radius: 14px; position: relative; overflow: hidden; display: grid; place-items: start center;
     background: radial-gradient(400px 200px at 20% 0%, rgba(63,213,184,.45), transparent 70%), radial-gradient(400px 200px at 90% 120%, rgba(120,90,255,.35), transparent 70%), linear-gradient(135deg, #0d1f2a, #1b2c3b); }
-  .island-demo .pillx { display: flex; align-items: center; gap: 10px; height: 40px; padding: 0 18px; border-radius: 20px; color: #fff; font-weight: 600; font-size: 13.5px;
-    background: linear-gradient(180deg, rgba(40,44,52,.88), rgba(12,14,19,.93)); border: 1px solid rgba(255,255,255,.28); box-shadow: 0 6px 22px rgba(0,0,0,.45), inset 0 1px 0 rgba(255,255,255,.22); transition: all .5s cubic-bezier(.34,1.56,.64,1); }
-  .island-demo .pillx.rec { padding: 0 22px; box-shadow: 0 0 0 3px rgba(255,77,94,.35), 0 0 26px rgba(255,77,94,.45), 0 6px 22px rgba(0,0,0,.45); }
-  .island-demo .rd { width: 10px; height: 10px; border-radius: 50%; background: #ff4d5e; box-shadow: 0 0 10px #ff4d5e; animation: blink 1.2s infinite; }
+  .island-demo .pillx { display: flex; align-items: center; justify-content: center; gap: 8px; height: 32px; min-width: 128px; padding: 0 16px; border-radius: 0 0 15px 15px; color: #fff; font-weight: 600; font-size: 13px;
+    background: #000; position: relative; transition: all .5s cubic-bezier(.34,1.56,.64,1); }
+  /* The small outward curves where the notch meets the screen edge. */
+  .island-demo .pillx::before, .island-demo .pillx::after { content: ""; position: absolute; top: 0; width: 9px; height: 9px; }
+  .island-demo .pillx::before { right: 100%; background: radial-gradient(circle at 0 100%, transparent 8.5px, #000 9px); }
+  .island-demo .pillx::after { left: 100%; background: radial-gradient(circle at 100% 100%, transparent 8.5px, #000 9px); }
+  .island-demo .rd { width: 10px; height: 10px; border-radius: 50%; background: #ff4d5e; animation: blink 1.2s infinite; }
   .island-demo .wv { display: flex; gap: 3px; align-items: center; height: 20px; }
   .island-demo .wv i { width: 3px; border-radius: 2px; background: linear-gradient(#ff8a96, #ff4d5e); animation: wave 1s ease-in-out infinite; }
   @keyframes wave { 0%, 100% { height: 4px; } 50% { height: 18px; } }
@@ -497,11 +500,15 @@
 
       <!-- Recorder -->
       <section class="stack" data-view-panel="recorder" hidden>
-        <div class="top"><div><h1>Mic recorder</h1><p>A small glass island at the top of your screen records your microphone and the computer's sound.</p></div></div>
+        <div class="top"><div><h1>Mic recorder</h1><p>A small black notch at the top of your screen records your microphone and the computer's sound.</p></div></div>
         <div class="notice warn" id="recUnsupported" hidden><span data-icon="alert"></span><span id="recUnsupportedText"></span></div>
         <div class="card card-pad stack">
           <div class="island-demo"><div class="pillx" id="demoPill"></div><div class="cap" id="demoCap"></div></div>
-          <label class="switch"><span><b>Show the mic island</b><small>Stays at the top middle of the screen, even when this window is closed</small></span><input type="checkbox" id="recOn"></label>
+          <label class="switch"><span><b>Show the mic island</b><small>A notch at the top middle of the screen, always above other windows, even when this window is closed</small></span><input type="checkbox" id="recOn"></label>
+          <div class="row" id="recPlace" hidden>
+            <span class="muted small grow">You moved the island. Drag it to put it anywhere.</span>
+            <button class="btn ghost" id="recHome">Move back to the top middle</button>
+          </div>
           <div class="row" id="recControls" hidden>
             <button class="btn" id="recToggle"></button>
             <button class="btn ghost" id="recPause"></button>
@@ -517,7 +524,7 @@
               <label class="field grow">One click<select id="recSingle"></select></label>
               <label class="field grow">Double click<select id="recDouble"></select></label>
             </div>
-            <p class="muted small">Right-click the island for a menu with every action.</p>
+            <p class="muted small">Drag the island to move it anywhere. Right-click it for a menu with every action.</p>
           </div>
         </div>
         <div class="card">
@@ -577,7 +584,7 @@
         <div class="card">
           <div class="card-head"><h2>Glass effect</h2><span class="muted small">Off by default</span></div>
           <div class="card-body stack">
-            <label class="switch"><span><b>Glass effect</b><small>A frosted, see-through look. The mic island at the top of the screen is always glass.</small></span><input type="checkbox" id="glassOn"></label>
+            <label class="switch"><span><b>Glass effect</b><small>A frosted, see-through look.</small></span><input type="checkbox" id="glassOn"></label>
             <div class="stack glass-places" id="glassPlaces" hidden></div>
             <div class="err" id="glassErr"></div>
           </div>
@@ -1182,13 +1189,13 @@ function renderRecorder(s) {
   if (!keep("recOn")) $("recOn").checked = r.enabled;
   $("recOn").disabled = !r.supported && !r.enabled;
   const rec = r.recording;
-  $("demoPill").className = "pillx" + (rec === "recording" ? " rec" : "");
   const t = Math.floor(r.elapsed || 0);
   const time = String(Math.floor(t / 60)).padStart(2, "0") + ":" + String(t % 60).padStart(2, "0");
   $("demoPill").innerHTML = rec === "recording" ? '<span class="rd"></span>' + time + '<span class="wv">' + [5, 9, 14, 9, 5, 12, 7].map((h, i) => '<i style="animation-delay:' + i * 0.12 + 's"></i>').join("") + "</span>"
     : rec === "paused" ? svg("pause") + "Paused " + time : svg("mic") + "Record";
   $("demoCap").textContent = !r.enabled ? "Turn it on to show the island on your screen" : rec === "recording" ? "Recording your mic and the computer's sound" : rec === "paused" ? "Paused" : "Click the island to start";
   $("navRec").hidden = rec !== "recording";
+  $("recPlace").hidden = !r.enabled || !r.moved;
   $("recControls").hidden = !r.enabled || !r.running;
   $("recToggle").innerHTML = rec === "idle" ? svg("mic") + "Start recording" : svg("stop") + "Stop and save";
   $("recPause").innerHTML = rec === "paused" ? svg("play") + "Resume" : svg("pause") + "Pause";
@@ -1212,6 +1219,7 @@ async function recUpdate(patch) {
   await refresh();
 }
 $("recOn").onchange = () => recUpdate({ enabled: $("recOn").checked });
+$("recHome").onclick = () => recUpdate({ resetPlace: true });
 $("recSingle").onchange = () => recUpdate({ single: $("recSingle").value });
 $("recDouble").onchange = () => recUpdate({ double: $("recDouble").value });
 $("recUseWatched").onchange = () => { if ($("recUseWatched").checked) recUpdate({ folder: "" }); else { $("recFolderRow").hidden = false; editing.add("recUseWatched"); } };
