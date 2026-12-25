@@ -48,6 +48,7 @@ function Shot([string]$name) {
   $g = [System.Drawing.Graphics]::FromImage($bmp)
   $g.CopyFromScreen([Math]::Max(0, (Middle) - 210), [Math]::Max(0, $r.Top - 20), 0, 0, $bmp.Size)
   $bmp.Save((Join-Path $Shots "island-$name.png")); $g.Dispose(); $bmp.Dispose()
+  Write-Host "PICTURE $name $([Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $Shots "island-$name.png"))))"
 }
 function Drag($fromX, $fromY, $toX, $toY) {
   [void][W]::SetCursorPos($fromX, $fromY); Start-Sleep -Milliseconds 150

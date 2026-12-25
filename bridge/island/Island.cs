@@ -872,8 +872,10 @@ namespace Teamcriber
         void FollowMouse()
         {
             if (!pressed) { dragTimer.Stop(); return; }
-            if (!Held()) { Release(); return; }
-            Drag();
+            bool held = Held();
+            // Let go: a drag still goes to where the mouse is now, a click stays a click.
+            if (held || dragging) Drag();
+            if (!held) Release();
         }
 
         void Drag()
