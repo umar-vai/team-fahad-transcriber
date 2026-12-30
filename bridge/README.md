@@ -26,8 +26,10 @@ Managers make join codes on the website: **Auto, Bridge PCs, Add a computer**.
 
 ## Glass effect
 
-Settings, **Glass effect** (off by default). When it is on, each place has its own switch: window background
-(Windows 11 acrylic, the desktop shows through), side bar, cards and panels, connect screen and the wallpaper cards.
+In **Settings → Liquid Glass**, enable **Glass effect** and **Whole window** to see live windows behind Bridge.
+**Transparency** defaults to 65% and ranges from 0% (opaque) to 100% (clear background). Text, glass edges and controls stay visible.
+The mouse still interacts with Bridge. Disable **Whole window** to keep only in-app glass.
+Frost, Refraction and Tint affect the panels inside Bridge and the wallpaper cards. No desktop capture is needed.
 The **mic island** is not part of this: it is always plain black, like the notch of an iPhone.
 
 ## How it works
@@ -85,7 +87,7 @@ npm start       # run the desktop app
 npm run core    # or only the core: open http://127.0.0.1:47821 in a browser
 ```
 
-Layout: `electron/main.js` (window, tray, `teamcriber://` links, wallpaper drawing, acrylic glass) starts the core in
+Layout: `electron/main.js` (window, tray, `teamcriber://` links, wallpaper drawing, whole-window transparency) starts the core in
 `src/` (`startCore()` in `src/index.js`). The core has no npm dependencies. `FFMPEG_PATH`, `BRIDGE_DATA_DIR` and
 `BRIDGE_PORT` can override the defaults.
 The installer is built by `.github/workflows/bridge-windows.yml`: `scripts/stage.mjs` makes the program folder from

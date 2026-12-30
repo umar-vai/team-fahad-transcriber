@@ -126,6 +126,7 @@ jobs:
           if (-not ((Test-Path $png) -and (Get-Item $png).Length -gt 5000)) { throw "The app could not draw the wallpaper." }
           Add-Type -AssemblyName System.Drawing
           $img = [System.Drawing.Image]::FromFile($png); Write-Host "Wallpaper picture: $($img.Width)x$($img.Height)"; $img.Dispose()
+          ./bridge/test/transparency-smoke.ps1 -ProcessId $app.Id
           Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue
           Get-Process -Name TeamFahadBridge -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
           Start-Sleep -Seconds 2

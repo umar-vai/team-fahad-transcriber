@@ -9,16 +9,17 @@ import { spawn } from "node:child_process";
 import { Api } from "./api.js";
 import { log, recentLog } from "./log.js";
 import { VERSION } from "./paths.js";
+import { transparency } from "./window-glass.js";
 import { glassLook } from "./liquid-glass.js";
 import { LIVE_ENGINE, PAGE } from "./page.js";
 
-export const GLASS_PLACES = { window: "Window background", side: "Side bar", cards: "Cards and panels", setup: "Connect screen", wallpaper: "Wallpaper cards" };
+export const GLASS_PLACES = { window: "Whole window", side: "Side bar", cards: "Cards and panels", setup: "Connect screen", wallpaper: "Wallpaper cards" };
 
 /** Glass settings with every place filled in. Off by default; turning it on starts with every place on. */
 export function glassConfig(raw) {
   const places = {};
   for (const key of Object.keys(GLASS_PLACES)) places[key] = raw?.places?.[key] !== false;
-  return { enabled: Boolean(raw?.enabled), places, look: glassLook(raw?.look) };
+  return { enabled: Boolean(raw?.enabled), places, transparency: transparency(raw?.transparency), look: glassLook(raw?.look) };
 }
 
 /** The list of finished files this PC keeps itself, shaped like the website's history (used when offline). */
@@ -187,7 +188,12 @@ export function startUi(bridge, store, { port = UI_PORT, updater = null, stats =
       }
       if (url.pathname === "/api/glass") {
         const before = glassConfig(store.config.glass);
-        const next = glassConfig({ look: { ...before.look, ...body.look }, enabled: body.enabled ?? before.enabled, places: { ...before.places, ...(body.places || {}) } });
+        const next = glassConfig({
+          enabled: body.enabled ?? before.enabled,
+          transparency: body.transparency ?? before.transparency,
+          look: { ...before.look, ...body.look },
+          places: { ...before.places, ...body.places },
+        });
         store.saveConfig({ glass: next });
         try {
           onGlass?.(next);

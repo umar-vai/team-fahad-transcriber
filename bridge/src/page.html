@@ -250,6 +250,7 @@
 </style>
 </head>
 <body>
+<div class="caption" aria-hidden="true">TEAMCRIBER Bridge</div>
 <div class="glass-backdrop" aria-hidden="true">
   <svg viewBox="0 0 1440 920" preserveAspectRatio="none">
     <defs>
@@ -603,9 +604,11 @@
         <div class="card">
           <div class="card-head"><h2>Liquid Glass</h2></div>
           <div class="card-body stack">
-            <label class="switch"><span><b>Glass effect</b><small>Light bends around the edges of translucent panels.</small></span><input type="checkbox" id="glassOn"></label>
+            <label class="switch"><span><b>Glass effect</b><small>Show other windows through Bridge and adjust the glass panels.</small></span><input type="checkbox" id="glassOn"></label>
             <div class="stack glass-look" id="glassLook" hidden>
               <div class="row"><b>Glass appearance</b><button class="btn ghost small" id="glassReset">Reset to default</button></div>
+              <label class="window-alpha" id="windowAlphaRow" hidden>Transparency<input id="windowAlpha" type="range" min="0" max="100"><output></output></label>
+              <small class="muted" id="windowAlphaHint" hidden>At 100% the background is clear. Lower it for easier reading. Text and buttons stay visible.</small>
               <label>Frost<input type="range" data-look="frost" min="0" max="100"><output></output></label>
               <label>Refraction<input type="range" data-look="refraction" min="0" max="100"><output></output></label>
               <label>Tint<input type="range" data-look="tint" min="0" max="100"><output></output></label>
@@ -1440,10 +1443,25 @@ $("resetBtn").onclick = () => act($("resetBtn"), "prefsErr", async () => {
 });
 
 // ---------- Glass effect ----------
-/** The desktop app adds ?acrylic=1 when Windows can show the desktop through the window (Windows 11). */
-const ACRYLIC = new URLSearchParams(location.search).get("acrylic") === "1";
+const nativeWindow = window.bridgeDesktop === true;
+document.body.classList.toggle("desktop", nativeWindow);
+const alpha = $("windowAlpha");
+let changingAlpha = false;
+function showAlpha(value) {
+  if (alpha.valueAsNumber !== value) alpha.value = value;
+  alpha.nextElementSibling.value = value + "%";
+  document.body.style.setProperty("--through", value / 100);
+}
+alpha.oninput = () => {
+  changingAlpha = true;
+  showAlpha(alpha.valueAsNumber);
+};
+alpha.onchange = async () => {
+  try { await glassUpdate({ transparency: alpha.valueAsNumber }); }
+  finally { changingAlpha = false; showAlpha(S?.glass?.transparency ?? 65); }
+};
 const glassDefaults = { frost: 28, refraction: 65, tint: 40 };
-const lookInputs = [...$("glassLook").querySelectorAll("input")];
+const lookInputs = [...$("glassLook").querySelectorAll("[data-look]")];
 let changingLook = false;
 function displayLook(look = glassDefaults) {
   const body = document.body;
@@ -1470,7 +1488,7 @@ for (const input of lookInputs) {
 }
 $("glassReset").onclick = () => {
   displayLook();
-  glassUpdate({ look: glassDefaults });
+  glassUpdate({ look: glassDefaults, transparency: 65 });
 };
 function applyGlassClasses(g) {
   const on = Boolean(g && g.enabled);
@@ -1478,14 +1496,17 @@ function applyGlassClasses(g) {
   const b = document.body.classList;
   b.toggle("glass-any", on);
   if (on && !changingLook) displayLook(g.look);
-  for (const [cls, key] of [["g-window", "window"], ["g-side", "side"], ["g-cards", "cards"], ["g-setup", "setup"]]) b.toggle(cls, on && p[key] !== false && (key !== "window" || ACRYLIC));
+  if (on && !changingAlpha) showAlpha(g.transparency ?? 65);
+  for (const [cls, key] of [["g-window", "window"], ["g-side", "side"], ["g-cards", "cards"], ["g-setup", "setup"]]) b.toggle(cls, on && p[key] !== false && (key !== "window" || nativeWindow));
 }
-const GLASS_HINTS = { window: ACRYLIC ? "The desktop shows through the window, blurred" : "Needs Windows 11; here a soft colored background is used instead", side: "The navigation on the left", cards: "Numbers, lists and settings", setup: "The screen for joining a team or signing in", wallpaper: "The cards on your desktop wallpaper (drawn again when changed)" };
+const GLASS_HINTS = { window: nativeWindow ? "Let other apps show through the entire Bridge window" : "Available in the Windows desktop app", side: "The navigation on the left", cards: "Numbers, lists and settings", setup: "The screen for joining a team or signing in", wallpaper: "The cards on your desktop wallpaper (drawn again when changed)" };
 function renderGlass(s) {
   const g = s.glass;
   if (!g) return;
   if (!keep("glassOn")) $("glassOn").checked = g.enabled;
   $("glassLook").hidden = $("glassPlaces").hidden = !g.enabled;
+  const whole = nativeWindow && g.places.window !== false;
+  $("windowAlphaRow").hidden = $("windowAlphaHint").hidden = !whole;
   const box = $("glassPlaces");
   if (!box.dataset.built) {
     box.innerHTML = Object.entries(s.glassPlaces || {}).map(([k, l]) => '<label class="switch"><span><b>' + esc(l) + "</b><small>" + esc(GLASS_HINTS[k] || "") + '</small></span><input type="checkbox" data-glass="' + k + '"></label>').join("");

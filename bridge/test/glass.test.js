@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { lensMap, glassScript } from "../src/liquid-glass.js";
+import { desktopFrame, transparency } from "../src/window-glass.js";
 import { PAGE } from "../src/page.js";
 import { wallpaperHtml } from "../src/wallpaper.js";
 
@@ -31,4 +32,15 @@ test("the local window and enabled wallpaper embed the same self-contained glass
   assert.match(tuned, /data-frost="14" data-refraction="96"/);
   assert.doesNotMatch(PAGE, /saturate\(1[67]0%\)/);
   for (const [, source] of PAGE.matchAll(/<script>([\s\S]+?)<\/script>/g)) new Function(source);
+});
+
+test("the desktop surface can be fully clear without fading text or hiding caption buttons", () => {
+  const frame = desktopFrame(true);
+  assert.equal(frame.transparent, true);
+  assert.equal(frame.frame, false);
+  assert.equal(frame.backgroundColor, "#00000000");
+  assert.ok(frame.titleBarOverlay.height > 0);
+  assert.equal(transparency(undefined), 65);
+  assert.equal(transparency(-1), 0);
+  assert.equal(transparency(150), 100);
 });

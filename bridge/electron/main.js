@@ -10,7 +10,7 @@
 import { setupDictation } from "./dictation.js";
 import { ipcMain, app, BrowserWindow, Menu, Tray, dialog, nativeImage, nativeTheme, screen, shell } from "electron";
 import fs from "node:fs";
-import os from "node:os";
+import { desktopFrame, caption } from "../src/window-glass.js";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -24,7 +24,7 @@ let core = null;
 let win = null;
 let tray = null;
 let quitting = false;
-let glass = { enabled: false, places: {} };
+const windows = process.platform === "win32";
 
 const log = (...args) => import("../src/log.js").then((m) => m.log(args.join(" "))).catch(() => {});
 process.on("uncaughtException", (error) => log(`Unexpected problem: ${error?.stack || error}`));
@@ -52,25 +52,11 @@ if (!app.requestSingleInstanceLock()) {
   start();
 }
 
-/** Acrylic window backgrounds need Windows 11 22H2 (build 22621) or newer. */
-const ACRYLIC = process.platform === "win32" && Number(os.release().split(".")[2] || 0) >= 22621;
-
 function pageUrl(joinCode) {
-  return `http://127.0.0.1:${core.port}/${ACRYLIC ? "?acrylic=1" : ""}${joinCode ? `#join=${encodeURIComponent(joinCode)}` : ""}`;
+  return `http://127.0.0.1:${core.port}/${joinCode ? `#join=${encodeURIComponent(joinCode)}` : ""}`;
 }
 
 const solidColor = () => (nativeTheme.shouldUseDarkColors ? "#0b1013" : "#f4f6f7");
-const windowGlass = () => ACRYLIC && Boolean(glass.enabled && glass.places?.window !== false);
-
-/** Windows 11 acrylic behind the whole window when the "Window background" glass is on. */
-function applyGlass() {
-  if (!win || win.isDestroyed()) return;
-  const on = windowGlass();
-  try {
-    win.setBackgroundMaterial?.(on ? "acrylic" : "none");
-  } catch {}
-  win.setBackgroundColor(on ? "#00000000" : solidColor());
-}
 
 function createWindow(joinCode, hidden = false) {
   win = new BrowserWindow({
@@ -82,8 +68,7 @@ function createWindow(joinCode, hidden = false) {
     title: "TEAMCRIBER Bridge",
     icon: ICON,
     autoHideMenuBar: true,
-    backgroundColor: windowGlass() ? "#00000000" : solidColor(),
-    ...(windowGlass() ? { backgroundMaterial: "acrylic" } : {}),
+    ...(windows ? desktopFrame(nativeTheme.shouldUseDarkColors) : { backgroundColor: solidColor() }),
     webPreferences: { preload: path.join(HERE, "preload.cjs"), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false, backgroundThrottling: false },
   });
   win.removeMenu();
@@ -207,10 +192,6 @@ async function start() {
     screenSize,
     pickFolder,
     openUrl: (url) => shell.openExternal(url),
-    onGlass: (next) => {
-      glass = next;
-      applyGlass();
-    },
   });
   if (!core) {
     // Port 47821 is taken: an old Bridge (before 2.0) is still running. Ask the person to restart Windows.
@@ -218,11 +199,13 @@ async function start() {
     app.exit(0);
     return;
   }
-  const { glassConfig } = await import("../src/ui.js");
-  glass = glassConfig(core.store.config.glass);
-  nativeTheme.on("updated", applyGlass);
+  nativeTheme.on("updated", () => {
+    if (!win || win.isDestroyed()) return;
+    if (windows) win.setTitleBarOverlay(caption(nativeTheme.shouldUseDarkColors));
+    else win.setBackgroundColor(solidColor());
+  });
   createTray();
-  if (process.platform === "win32") {
+  if (windows) {
     dictation = setupDictation({
       ipcMain, store: core.store, exe: path.join(APP_DIR, "island", "Dictation.exe"),
       window: () => win && !win.isDestroyed() ? win : null, origin: new URL(pageUrl()).origin,
