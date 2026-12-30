@@ -238,33 +238,7 @@
   .link-btn:hover { color: var(--text); }
   .glass-places { padding: 4px 0 0 14px; border-left: 2px solid var(--line); }
 
-  /* ---------- Glass effect (Settings, Glass effect). Off by default; each place has its own switch. ---------- */
-  .glass-backdrop { position: fixed; inset: 0; z-index: -1; pointer-events: none; display: none; overflow: hidden; background: var(--bg); }
-  .glass-backdrop i { position: absolute; border-radius: 50%; filter: blur(40px); opacity: .75; }
-  .glass-backdrop i:nth-child(1) { width: 520px; height: 520px; left: -120px; top: -140px; background: radial-gradient(circle, #22b39a, transparent 70%); }
-  .glass-backdrop i:nth-child(2) { width: 560px; height: 560px; right: -160px; top: 30%; background: radial-gradient(circle, #5a7dff, transparent 70%); }
-  .glass-backdrop i:nth-child(3) { width: 420px; height: 420px; left: 35%; bottom: -180px; background: radial-gradient(circle, #c06bff, transparent 70%); opacity: .5; }
-  body.glass-any:not(.g-window) .glass-backdrop { display: block; }
-  body.glass-any:not(.g-window) { background: transparent; }
-  body.glass-any:not(.g-window) .setup { background: transparent; }
-  body.glass-any { --glass-bg: linear-gradient(135deg, rgba(255,255,255,.62), rgba(255,255,255,.38)); --glass-line: rgba(255,255,255,.75); --glass-hi: rgba(255,255,255,.9); --glass-shadow: 0 8px 30px rgba(15,26,31,.10); }
-  @media (prefers-color-scheme: dark) {
-    body.glass-any { --glass-bg: linear-gradient(135deg, rgba(40,52,58,.55), rgba(18,26,30,.40)); --glass-line: rgba(255,255,255,.12); --glass-hi: rgba(255,255,255,.16); --glass-shadow: 0 8px 30px rgba(0,0,0,.35); }
-  }
-  /* Window background: Windows 11 acrylic shows through (the app makes the window see-through). */
-  html:has(body.g-window), body.g-window, body.g-window .app, body.g-window .setup, body.g-window main { background: transparent; }
-  /* Side bar */
-  body.g-side .side { background: var(--glass-bg); border-right-color: var(--glass-line); -webkit-backdrop-filter: blur(26px) saturate(170%); backdrop-filter: blur(26px) saturate(170%); box-shadow: inset -1px 0 0 var(--glass-hi); }
-  body.g-side .side-foot { background: rgba(127,127,127,.10); }
-  /* Cards and panels */
-  body.g-cards .main-in .card, body.g-cards .banner { background: var(--glass-bg); border-color: var(--glass-line); -webkit-backdrop-filter: blur(22px) saturate(160%); backdrop-filter: blur(22px) saturate(160%); box-shadow: inset 0 1px 0 var(--glass-hi), var(--glass-shadow); }
-  body.g-cards .main-in .card-head { border-bottom-color: var(--glass-line); }
-  body.g-cards .main-in .list .item { border-top-color: var(--glass-line); }
-  body.g-cards .main-in .seg, body.g-cards .main-in .theme { background: rgba(127,127,127,.10); border-color: var(--glass-line); }
-  body.g-cards .rank-card { box-shadow: inset 0 1px 0 rgba(255,255,255,.35), 0 10px 30px rgba(8,60,52,.25); }
-  /* Connect screen */
-  body.g-setup .setup-card { background: var(--glass-bg); border-color: var(--glass-line); -webkit-backdrop-filter: blur(28px) saturate(170%); backdrop-filter: blur(28px) saturate(170%); box-shadow: inset 0 1px 0 var(--glass-hi), var(--glass-shadow); }
-  body.g-setup .setup .way { background: rgba(127,127,127,.08); border-color: var(--glass-line); }
+  /* glass styles */
 
   @media (max-width: 860px) {
     .app { grid-template-columns: 76px 1fr; }
@@ -276,7 +250,41 @@
 </style>
 </head>
 <body>
-<div class="glass-backdrop" aria-hidden="true"><i></i><i></i><i></i></div>
+<div class="glass-backdrop" aria-hidden="true">
+  <svg viewBox="0 0 1440 920" preserveAspectRatio="none">
+    <defs>
+      <linearGradient id="tide" x1="0" x2=".68" y1=".2" y2="1">
+        <stop stop-color="var(--wave)" stop-opacity=".09"/>
+        <stop offset=".63" stop-color="var(--wave)" stop-opacity=".46"/>
+        <stop offset="1" stop-color="var(--swell)" stop-opacity=".12"/>
+      </linearGradient>
+      <linearGradient id="curl" x1=".25" x2=".85" y1=".15" y2=".95">
+        <stop stop-color="var(--crest)" stop-opacity=".4"/>
+        <stop offset=".36" stop-color="var(--wave)" stop-opacity=".15"/>
+        <stop offset=".82" stop-color="var(--swell)" stop-opacity=".51"/>
+        <stop offset="1" stop-color="var(--swell)" stop-opacity=".14"/>
+      </linearGradient>
+      <linearGradient id="foil" x1=".6" x2=".4" y1=".25" y2="1">
+        <stop stop-color="var(--crest)" stop-opacity=".34"/>
+        <stop offset=".57" stop-color="var(--swell)" stop-opacity=".04"/>
+        <stop offset=".94" stop-color="var(--swell)" stop-opacity=".32"/>
+      </linearGradient>
+    </defs>
+    <g fill="none" stroke="var(--crest)" opacity=".45">
+      <path d="M-10 686C601 864 610 134 1180 -10"/>
+      <path d="M-10 697C615 849 658 115 1194 -10" opacity=".4"/>
+      <path d="M-10 382C525 943 817 51 1460 142"/>
+      <path d="M-10 754C712 879 1058 29 1460 212" stroke-width="2"/>
+      <path d="M-10 764C727 891 1039 41 1460 219" opacity=".5"/>
+      <path d="M-10 932C676 300 991 963 1460 352"/>
+    </g>
+    <path fill="url(#tide)" d="M-10 -10H1180C610 134 601 864 -10 686Z"/>
+    <path fill="url(#curl)" d="M-10 382C525 943 817 51 1460 142V940H-10Z"/>
+    <path fill="url(#foil)" d="M-10 754C712 879 1058 29 1460 212V940H-10Z"/>
+    <path fill="url(#tide)" opacity=".65" d="M-10 932C676 300 991 963 1460 352V940H-10Z"/>
+    <path fill="url(#foil)" d="M537 940C955 614 1244 908 1460 520V940Z"/>
+  </svg>
+</div>
 <div class="tip-box" id="tip"></div>
 <div class="modal" id="histModal" hidden>
   <div class="card sheet" role="dialog" aria-modal="true" aria-labelledby="hmTitle">
@@ -593,9 +601,9 @@
           </div>
         </div>
         <div class="card">
-          <div class="card-head"><h2>Glass effect</h2><span class="muted small">Off by default</span></div>
+          <div class="card-head"><h2>Liquid Glass</h2></div>
           <div class="card-body stack">
-            <label class="switch"><span><b>Glass effect</b><small>A frosted, see-through look.</small></span><input type="checkbox" id="glassOn"></label>
+            <label class="switch"><span><b>Glass effect</b><small>Light bends around the edges of translucent panels.</small></span><input type="checkbox" id="glassOn"></label>
             <div class="stack glass-places" id="glassPlaces" hidden></div>
             <div class="err" id="glassErr"></div>
           </div>
@@ -824,6 +832,7 @@ function ring(label, v) {
     '</svg><div class="n">' + (val === null ? "-" : val) + '</div><div class="l">' + esc(label) + "</div></div>";
 }
 
+let lastTileContent;
 function renderOverview(s) {
   const me = s.me?.data;
   const name = s.deviceName || me?.name || "";
@@ -855,12 +864,17 @@ function renderOverview(s) {
     $("rankMeter").style.width = "0";
     $("rankScore").textContent = "";
   }
-  $("tiles").innerHTML = [
+  const tileContent = [
     ["Transcribed", num(t.done), num(t.words) + " words", "good"],
     ["Files sent", num(t.sent), num(t.audio) + " audio · " + num(t.video) + " video", ""],
     ["Audio length", mins(t.minutes || 0), t.recorded ? num(t.recorded) + " from the mic recorder" : "of transcribed files", ""],
     ["Failed", num(t.failed), "no audio or broken file", t.failed ? "bad" : ""],
   ].map(([l, v, sub, cls]) => '<div class="card tile ' + cls + '"><span>' + l + "</span><b>" + v + "</b><small>" + esc(sub) + "</small></div>").join("");
+  // Preserve the lens on each tile during the two-second status refresh.
+  if (lastTileContent !== tileContent) {
+    $("tiles").innerHTML = tileContent;
+    lastTileContent = tileContent;
+  }
   $("rings").innerHTML = ring("Fluency", t.fluency) + ring("Proficiency", t.proficiency) + ring("Professional", t.professionalism);
   $("scoredCount").textContent = t.scored ? num(t.scored) + " calls scored" : "Scores appear a few minutes after a call is transcribed";
   const note = me?.notes?.[0]?.note;

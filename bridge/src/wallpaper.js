@@ -7,6 +7,7 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { glassScript, glassCSS } from "./liquid-glass.js";
 import { log } from "./log.js";
 
 export const THEMES = {
@@ -132,16 +133,12 @@ export function wallpaperHtml(data, { theme = "aurora", name = "", now = new Dat
   .section { font-size:calc(15*var(--u)); letter-spacing:.12em; text-transform:uppercase; color:var(--muted); font-weight:700; margin-bottom:calc(14*var(--u)); }
   .note { font-size:calc(20*var(--u)); line-height:1.45; }
   .foot { margin-top:auto; font-size:calc(15*var(--u)); color:var(--muted); display:flex; justify-content:space-between; }
-  /* Glass cards: frosted panels over soft shapes, so the blur and the bright rim are visible. */
   .orbs { position:absolute; inset:0; pointer-events:none; overflow:hidden; }
-  .orbs i { position:absolute; border-radius:50%; filter:blur(calc(6*var(--u))); opacity:.9; }
-  .orbs i:nth-child(1) { width:calc(520*var(--u)); height:calc(520*var(--u)); right:calc(420*var(--u)); top:calc(120*var(--u)); background:radial-gradient(circle at 30% 30%, var(--accent), transparent 68%); }
-  .orbs i:nth-child(2) { width:calc(440*var(--u)); height:calc(440*var(--u)); right:calc(-60*var(--u)); top:calc(430*var(--u)); background:radial-gradient(circle at 40% 40%, var(--glow2), transparent 70%); }
-  .orbs i:nth-child(3) { width:calc(360*var(--u)); height:calc(360*var(--u)); right:calc(300*var(--u)); bottom:calc(-80*var(--u)); background:radial-gradient(circle at 50% 50%, var(--glow3), transparent 70%); }
-  .glass .card, .glass .tile { background:linear-gradient(135deg, rgba(255,255,255,.16), rgba(255,255,255,.05)); border:1px solid rgba(255,255,255,.28);
-    -webkit-backdrop-filter:blur(calc(28*var(--u))) saturate(160%); backdrop-filter:blur(calc(28*var(--u))) saturate(160%);
-    box-shadow: inset 0 1px 0 rgba(255,255,255,.45), inset 0 -1px 0 rgba(255,255,255,.08), 0 calc(24*var(--u)) calc(70*var(--u)) rgba(0,0,0,.22); }
-  .glass.daylight .card, .glass.daylight .tile, .glass.blossom .card, .glass.blossom .tile { background:linear-gradient(135deg, rgba(255,255,255,.62), rgba(255,255,255,.3)); border-color:rgba(255,255,255,.8); }
+  .orbs i { position:absolute; border-radius:50%; width:80vw; height:96vh; transform:rotate(-32deg); }
+  .orbs i:nth-child(1) { top:-42%; right:12%; background:linear-gradient(170deg, transparent 42%,var(--glow1)); }
+  .orbs i:nth-child(2) { top:36%; right:-17%; background:linear-gradient(180deg,var(--glow2), transparent 68%); }
+  .orbs i:nth-child(3) { top:58%; right:3%; background:linear-gradient(180deg,var(--glow3),transparent 55%); }
+  ${glass ? glassCSS : ""}
 </style></head><body class="${esc(THEMES[theme] ? theme : "aurora")}${glass ? " glass" : ""}">${glass ? '<div class="orbs"><i></i><i></i><i></i></div>' : ""}<div class="wrap">
   <div class="brand"><i></i>TEAMCRIBER${data?.team ? ` · ${esc(data.team)}` : ""}</div>
   <div class="card">
@@ -157,7 +154,7 @@ export function wallpaperHtml(data, { theme = "aurora", name = "", now = new Dat
   </div></div>
   ${note ? `<div class="card"><div class="section">Tip for you</div><div class="note">${esc(note)}</div></div>` : ""}
   <div class="foot"><span>Updated ${esc(time.format(now))}</span><span>${next ? `Next update ${esc(time.format(new Date(next)))}` : ""}</span></div>
-</div></body></html>`;
+</div>${glass ? glassScript : ""}</body></html>`;
 }
 
 /** Runs a PowerShell script (UTF-16 base64, so no quoting problems). Resolves with its output. */
