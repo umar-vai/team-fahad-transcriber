@@ -7,6 +7,11 @@ using System;
 using System.Runtime.InteropServices;
 public static class VoiceTest {
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern void keybd_event(byte key,byte scan,uint flags,IntPtr extra);
+    public static void Shortcut() {
+        foreach (byte key in new byte[]{17,16,119}) keybd_event(key,0,0,IntPtr.Zero);
+        foreach (byte key in new byte[]{119,16,17}) keybd_event(key,0,2,IntPtr.Zero);
+    }
     [DllImport("user32.dll")] public static extern void mouse_event(uint f,uint x,uint y,uint d,IntPtr extra);
 }
 "@
@@ -30,6 +35,7 @@ function Wait-VoiceTest([scriptblock]$check) {
     throw "Dictation test timed out: $check"
 }
 function Expect-VoiceLine([string]$expected) {
+    Write-Host "Waiting for $expected"
     $line = $p.StandardOutput.ReadLineAsync()
     Wait-VoiceTest { $line.IsCompleted }
     if ($line.Result -ne $expected) { throw "Expected $expected but got $($line.Result)" }
@@ -42,17 +48,18 @@ try {
     $form.Activate()
     [void]$field.Focus()
     Wait-VoiceTest { $field.Focused -and [VoiceTest]::GetForegroundWindow() -eq $form.Handle }
-    [Windows.Forms.SendKeys]::SendWait("^+{F8}")
+    [VoiceTest]::Shortcut()
     Expect-VoiceLine "start"
     $p.StandardInput.WriteLine("listening")
     $sample = "Test " + [char]0x0986 + [char]0x09AE + [char]0x09BF
     $p.StandardInput.WriteLine("type " + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($sample)))
     Wait-VoiceTest { $field.Text -eq $sample }
+    Write-Host "Unicode text inserted"
     [Windows.Forms.Cursor]::Position = $field.PointToScreen((New-Object Drawing.Point(10,10)))
     foreach ($flag in 2,8,16,4) { [VoiceTest]::mouse_event($flag,0,0,0,[IntPtr]::Zero) }
     Expect-VoiceLine "stop"
     $p.StandardInput.WriteLine("end Dictation off")
-    [Windows.Forms.SendKeys]::SendWait("^+{F8}")
+    [VoiceTest]::Shortcut()
     Expect-VoiceLine "start"
     [void]$other.Focus()
     Expect-VoiceLine "cancel"
