@@ -1452,7 +1452,8 @@ function displayLook(look = glassDefaults) {
   }
   body.style.setProperty("--wash", (look.tint - 40) / 130);
   for (const input of lookInputs) {
-    input.value = look[input.dataset.look];
+    // Writing the active range value back during input can suppress Chromium's change event.
+    if (input.valueAsNumber !== look[input.dataset.look]) input.value = look[input.dataset.look];
     input.nextElementSibling.value = input.value + "%";
   }
 }
