@@ -7,7 +7,8 @@
  *   TeamFahadBridge.exe --hidden            start in the tray only (Windows sign-in)
  *   TeamFahadBridge.exe teamcriber://join?code=ABCDE12345    open the window with a join code filled in
  */
-import { app, BrowserWindow, Menu, Tray, dialog, nativeImage, nativeTheme, screen, shell } from "electron";
+import { setupDictation } from "./dictation.js";
+import { ipcMain, app, BrowserWindow, Menu, Tray, dialog, nativeImage, nativeTheme, screen, shell } from "electron";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -18,6 +19,7 @@ const APP_DIR = path.resolve(HERE, "..");
 const PROTOCOL = "teamcriber";
 const ICON = [path.join(APP_DIR, "bridge.ico"), path.join(APP_DIR, "windows", "bridge.ico")].find((f) => fs.existsSync(f));
 
+let dictation;
 let core = null;
 let win = null;
 let tray = null;
@@ -70,7 +72,7 @@ function applyGlass() {
   win.setBackgroundColor(on ? "#00000000" : solidColor());
 }
 
-function createWindow(joinCode) {
+function createWindow(joinCode, hidden = false) {
   win = new BrowserWindow({
     width: 1140,
     height: 800,
@@ -82,7 +84,7 @@ function createWindow(joinCode) {
     autoHideMenuBar: true,
     backgroundColor: windowGlass() ? "#00000000" : solidColor(),
     ...(windowGlass() ? { backgroundMaterial: "acrylic" } : {}),
-    webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false, backgroundThrottling: false },
+    webPreferences: { preload: path.join(HERE, "preload.cjs"), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false, backgroundThrottling: false },
   });
   win.removeMenu();
   // Web links open in the person's browser, never inside the app.
@@ -99,7 +101,9 @@ function createWindow(joinCode) {
   win.webContents.on("did-fail-load", (_e, code, _d, url) => {
     if (code !== -3) setTimeout(() => win && !win.isDestroyed() && win.loadURL(url), 1500);
   });
-  win.once("ready-to-show", () => win.show());
+  if (!hidden) win.once("ready-to-show", () => win.show());
+  win.webContents.on("did-start-loading", () => dictation?.reset());
+  win.webContents.on("render-process-gone", () => dictation?.reset());
   // Closing the window keeps the Bridge running in the tray.
   win.on("close", (event) => {
     if (!quitting) {
@@ -135,6 +139,7 @@ function createTray() {
 }
 
 function quit() {
+  dictation?.close();
   quitting = true;
   try {
     core?.stop();
@@ -217,6 +222,12 @@ async function start() {
   glass = glassConfig(core.store.config.glass);
   nativeTheme.on("updated", applyGlass);
   createTray();
+  if (process.platform === "win32") {
+    dictation = setupDictation({
+      ipcMain, store: core.store, exe: path.join(APP_DIR, "island", "Dictation.exe"),
+      window: () => win && !win.isDestroyed() ? win : null, origin: new URL(pageUrl()).origin,
+    });
+  }
   // Build check (Windows workflow): draw the wallpaper page once into this file, without setting it.
   if (process.env.BRIDGE_SMOKE_WALLPAPER) {
     renderWallpaper({ url: `http://127.0.0.1:${core.port}/wallpaper?glass=1`, width: 1920, height: 1080, file: process.env.BRIDGE_SMOKE_WALLPAPER })
@@ -226,11 +237,13 @@ async function start() {
   const hidden = process.argv.includes("--hidden");
   const code = joinCodeIn(process.argv);
   if (!hidden || code || !core.store.paired) showWindow(code);
+  else if (core.store.config.voiceKeys?.length) createWindow(null, true);
 }
 
 app.on("window-all-closed", () => {
   // Keep running in the tray.
 });
 app.on("before-quit", () => {
+  dictation?.close();
   quitting = true;
 });

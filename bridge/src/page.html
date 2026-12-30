@@ -581,6 +581,17 @@
             <div class="err" id="folderErr"></div>
           </div>
         </div>
+        <div class="card" id="voiceCard" hidden>
+          <div class="card-head"><h2>Dictation shortcuts</h2><span class="muted small">Windows</span></div>
+          <div class="card-body stack">
+            <div class="muted small">Place the cursor in a text box. Use a shortcut to start or stop Live voice, even from the tray. Keep focus there until the last words arrive. Audio uses online transcription. Dictation is not saved to History.</div>
+            <div id="voiceKeys" class="stack"></div>
+            <div class="row"><button class="btn ghost" id="voiceAdd">Add keyboard shortcut</button>
+              <button class="btn ghost" id="voiceMouse">Add left + right click</button></div>
+            <div class="muted small" id="voiceHelp">To disable dictation, remove all shortcuts. For mouse shortcuts, press both buttons together over the text box.</div>
+            <div class="err" role="alert" id="voiceError"></div>
+          </div>
+        </div>
         <div class="card">
           <div class="card-head"><h2>Glass effect</h2><span class="muted small">Off by default</span></div>
           <div class="card-body stack">
@@ -992,6 +1003,94 @@ $("hmSave").onclick = () => {
 };
 
 // ---------- Live voice ----------
+const voice = window.dictation;
+if (voice) {
+  $("voiceCard").hidden = false;
+  let keys = [];
+  const add = $("voiceAdd");
+  const help = $("voiceHelp");
+  const normalHelp = help.textContent;
+  const error = $("voiceError");
+  function label(key) {
+    if (key === "mouse") return "Left + right click";
+    const [mask, code] = key.split(":").map(Number);
+    const mods = ["Alt", "Ctrl", "Shift", "Win"].filter((_, i) => mask & (1 << i));
+    return [...mods, code === 32 ? "Space" : code >= 112 ? "F" + (code - 111) : String.fromCharCode(code)].join(" + ");
+  }
+  async function update(next) {
+    error.textContent = "";
+    try {
+      const result = await voice.settings(next);
+      keys = result.keys;
+      $("voiceKeys").replaceChildren(...keys.map(key => {
+        const row = document.createElement("div");
+        row.className = "row";
+        const name = document.createElement("b");
+        name.className = "grow";
+        name.textContent = label(key);
+        const remove = document.createElement("button");
+        remove.className = "btn ghost small";
+        remove.textContent = "Remove";
+        remove.onclick = () => update(keys.filter(k => k !== key));
+        row.append(name, remove);
+        return row;
+      }));
+      $("voiceMouse").hidden = keys.includes("mouse");
+      if (result.failed.length) error.textContent = "Unavailable or already in use: " + result.failed.map(label).join(", ") + ". Remove and try another.";
+    } catch (e) { error.textContent = e.message; }
+  }
+  update();
+  $("voiceMouse").onclick = () => update([...keys, "mouse"]);
+  add.onclick = () => {
+    add.focus();
+    help.textContent = "Hold Ctrl, Alt, Shift or Win and press a letter, number, Space or F1–F11. Esc cancels.";
+    add.textContent = "Press shortcut…";
+    add.onkeydown = e => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === "Escape") return add.blur();
+      const mods = +e.altKey + 2 * e.ctrlKey + 4 * e.shiftKey + 8 * e.metaKey;
+      if (e.repeat || !mods || !/^(Key[A-Z]|Digit[0-9]|Space|F([1-9]|10|11))$/.test(e.code)) return;
+      const code = e.code === "Space" ? 32 : e.code.startsWith("F") ? 111 + Number(e.code.slice(1)) : e.code.charCodeAt(e.code.length - 1);
+      add.blur();
+      update([...keys, mods + ":" + code]);
+    };
+  };
+  add.onblur = () => {
+    add.onkeydown = null;
+    add.textContent = "Add keyboard shortcut";
+    help.textContent = normalHelp;
+  };
+}
+
+let startingVoice = false;
+let stopRequested = false;
+voice?.subscribe(async command => {
+  if (command === "start") {
+    if (live || startingVoice || liveUnsaved || !S?.paired || S.needsPairing) return voice.state("error");
+    startingVoice = true;
+    $("lvToggle").disabled = true;
+    stopRequested = false;
+    try {
+      await startLive(true);
+      if (!live?.dictating) return voice.state("error");
+      if (stopRequested) await stopLive();
+      else voice.state("listening");
+    } catch (e) {
+      $("lvErr").textContent = e.message;
+      voice.state("error");
+    } finally { startingVoice = false; if (!live?.stopping) $("lvToggle").disabled = false; }
+  } else if (startingVoice) stopRequested = true;
+  else if (live?.dictating) await stopLive();
+});
+
+// Only append confirmed words. Interim text can change with each audio packet.
+function typeFinal(l, text) {
+  if (!l.dictating || !text.startsWith(l.typed) || text === l.typed) return;
+  voice.state("text", text.slice(l.typed.length));
+  l.typed = text;
+}
+
 const enginePromise = import("/live-engine.js");
 let live = null;
 let liveReady = null; // A connection prepared when the page opens, so the first words appear sooner.
@@ -1059,7 +1158,10 @@ function cutLive(l, pcm, toBase64, done) {
   const cut = (end) => {
     const part = all.slice(start, end);
     const place = l.sent + start / 16000;
-    if (loud(start, end)) l.pending.push(sendLivePiece(l, part, place, toBase64));
+    if (loud(start, end)) {
+      const send = () => sendLivePiece(l, part, place, toBase64);
+      l.pending.push(l.dictating && l.pending.length ? l.pending.at(-1).then(send) : send());
+    }
     start = end;
   };
   // Longer than 15 seconds, or longer than 6 with a pause of almost half a second.
@@ -1087,16 +1189,17 @@ async function sendLivePiece(l, pcm, at, toBase64) {
     }
   }
   drawLive(l);
+  if (l.dictating && !$("lvErr").textContent) typeFinal(l, liveTextOf(l));
 }
-async function startLive() {
+async function startLive(dictating = false) {
   const { LiveTranscriber, openMic, toBase64, toPcm16 } = await enginePromise;
   $("lvErr").textContent = "";
-  const l = { stream: null, mic: null, cutting: false, pieces: [], pending: [], rest: [], sent: 0, samples: 0, level: 0, language: "", timer: 0, toBase64, beat: 0 };
+  const l = { dictating, typed: "", stream: null, mic: null, cutting: false, pieces: [], pending: [], rest: [], sent: 0, samples: 0, level: 0, language: "", timer: 0, toBase64, beat: 0 };
   live = l;
   l.stream = new LiveTranscriber({
     getSession: liveSession,
-    listen: async ({ samples, draft }) => (await post("/api/live/listen", { audio: toBase64(samples), draft })).text,
-    onText: () => drawLive(l),
+    listen: dictating ? undefined : async ({ samples, draft }) => (await post("/api/live/listen", { audio: toBase64(samples), draft })).text,
+    onText: () => { drawLive(l); typeFinal(l, l.stream.final); },
     onFallback: (samples) => { l.cutting = true; l.sent = Math.max(0, (l.samples - samples.length) / 16000); cutLive(l, samples, toBase64, false); },
     onProblem: (e) => { $("lvErr").textContent = e.message; if (live === l && l.mic) stopLive(); },
   });
@@ -1129,6 +1232,7 @@ async function stopLive() {
   const l = live;
   if (!l || !l.mic || l.stopping) return;
   l.stopping = true;
+  if (l.dictating) voice.state("closing");
   clearInterval(l.timer);
   $("lvToggle").disabled = true;
   $("lvState").textContent = "Checking the text…";
@@ -1137,7 +1241,11 @@ async function stopLive() {
     await l.mic.stop();
     await l.stream.finish();
     if (l.cutting) { cutLive(l, null, l.toBase64, true); await Promise.allSettled(l.pending); }
+    if (l.dictating && !$("lvErr").textContent) typeFinal(l, liveTextOf(l));
+  } catch (e) {
+    $("lvErr").textContent = e.message;
   } finally {
+    if (l.dictating) voice.state($("lvErr").textContent || !l.typed ? "error" : "done");
     live = null;
     liveButton(false);
     $("lvToggle").disabled = false;
@@ -1145,7 +1253,9 @@ async function stopLive() {
   }
   const text = liveTextOf(l);
   showLive(text, "", LIVE_HINT);
-  if (text.trim()) {
+  if (l.dictating) {
+    $("lvState").textContent = "Dictation · Not saved in History";
+  } else if (text.trim()) {
     const id = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
     liveUnsaved = { id, transcript: text, duration: l.samples / 16000, name: "Live voice " + fullDate.format(new Date()) };
     await saveLive();
@@ -1366,6 +1476,7 @@ function render() {
   const s = S;
   if (!s) return;
   applyGlassClasses(s.glass);
+  if ((!s.paired || s.needsPairing) && live?.dictating) stopLive();
   const setup = !s.paired || s.needsPairing || !s.folder;
   $("setup").hidden = !setup;
   $("app").hidden = setup;

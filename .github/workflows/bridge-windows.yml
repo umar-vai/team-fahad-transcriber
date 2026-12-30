@@ -80,7 +80,13 @@ jobs:
             "/reference:$wpf\PresentationFramework.dll" "/reference:$wpf\PresentationCore.dll" "/reference:$wpf\WindowsBase.dll" "/reference:$fw\System.Xaml.dll" `
             "$root\bridge\island\Island.cs"
           if ($LASTEXITCODE -ne 0) { throw "The mic island did not compile." }
+          & "$fw\csc.exe" /nologo /target:winexe /optimize+ /platform:anycpu "/out:$out\Dictation.exe" "/reference:$wpf\UIAutomationClient.dll" "/reference:$wpf\UIAutomationTypes.dll" "/reference:$wpf\WindowsBase.dll" "$root\bridge\island\Dictation.cs"
+          if ($LASTEXITCODE -ne 0) { throw "Dictation did not compile." }
           Get-Item "$out\TeamcriberIsland.exe" | Select-Object Name, Length
+      - name: Check dictation shortcuts and Unicode typing
+        shell: powershell
+        timeout-minutes: 2
+        run: ./bridge/test/dictation-smoke.ps1 -Exe (Resolve-Path "dist/stage/resources/app/island/Dictation.exe").Path
       - name: Test the mic island on the screen (place, always on top, dragging, recording)
         shell: powershell
         timeout-minutes: 5
@@ -145,7 +151,7 @@ jobs:
           $setup = Start-Process dist/TeamFahadBridge-Setup.exe -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=$dir" -PassThru
           if (-not $setup.WaitForExit(300000)) { throw "The installer did not finish within 5 minutes." }
           if ($setup.ExitCode -ne 0) { throw "The installer failed with exit code $($setup.ExitCode)." }
-          foreach ($f in "TeamFahadBridge.exe", "resources\app\package.json", "resources\app\electron\main.js", "resources\app\src\index.js", "resources\app\src\page.html", "resources\app\island\TeamcriberIsland.exe", "resources\app\ffmpeg\ffmpeg.exe", "unins000.exe") {
+          foreach ($f in "TeamFahadBridge.exe", "resources\app\package.json", "resources\app\electron\main.js", "resources\app\src\index.js", "resources\app\src\page.html", "resources\app\island\TeamcriberIsland.exe", "resources\app\island\Dictation.exe", "resources\app\ffmpeg\ffmpeg.exe", "unins000.exe") {
             if (-not (Test-Path (Join-Path $dir $f))) { throw "Not installed: $f" }
           }
           if (-not (Test-Path "HKCU:\Software\Classes\teamcriber\shell\open\command")) { throw "The teamcriber:// link is not registered." }

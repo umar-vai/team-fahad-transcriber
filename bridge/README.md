@@ -96,3 +96,11 @@ Windows runner, tests the mic island on a real screen (`test/island-smoke.ps1`),
 Server side: `web/src/lib/bridge.ts`, `web/src/pages/api/bridge/*` (join codes: `join.ts`, managed from `devices.ts`;
 the join link page is `web/src/pages/bridge/join.astro`), migrations `web/migrations/0006_bridge.sql`,
 `0012_bridge_analytics.sql` (stats and scores) and `0013_join_codes.sql`, `web/src/lib/analytics.ts`, `web/src/lib/scoring.ts`. The History page reads `/api/bridge/files` (`deviceFiles` and `deviceFile` in `bridge.ts`).
+
+### Windows dictation (2.3.1)
+
+In Settings > Dictation shortcuts, click Add keyboard shortcut and press a modifier plus a letter, digit, Space or F1–F11. You can also enable left + right click. Remove all entries to turn the feature off. Shortcuts are local to this PC and off by default.
+
+With Bridge connected and running in the tray, put the caret in a text field. Use any registered shortcut to start, pause briefly between phrases and use the shortcut again to stop. Keep the same field focused until the last words arrive. The first mouse button can still move the caret, so use the chord over the intended field. Use a keyboard shortcut if an app opens a context menu.
+
+Dictation uses the online Live voice service. It inserts confirmed phrases as Unicode text without using the clipboard, sending Enter or saving a History entry. The text remains in the Live voice view for copying. Ordinary Live voice recordings still save to History. Changing focus stops dictation when Windows reports the change. Avoid sensitive fields. Some custom controls do not report focus reliably, and elevated apps may block typing.
