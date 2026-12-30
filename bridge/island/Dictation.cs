@@ -161,6 +161,7 @@ sealed class Dictation : Form {
         pending = "";
         finishing = false;
         Banner(message);
+        Console.WriteLine("idle");
     }
     void Cancel(string message) {
         End(message);
@@ -199,9 +200,13 @@ sealed class Dictation : Form {
     }
 
     [STAThread] static void Main() {
+        // PowerShell may prefix redirected input with a BOM. Electron writes plain UTF-8.
+        Console.SetIn(new System.IO.StreamReader(Console.OpenStandardInput(), Encoding.UTF8, true));
+        Console.SetOut(new System.IO.StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true });
         Application.EnableVisualStyles();
         using (var app = new Dictation()) {
             var handle = app.Handle;
+            Console.WriteLine("ready");
             var reader = new Thread(delegate() {
                 string line;
                 while ((line = Console.ReadLine()) != null) app.BeginInvoke(new Action<string>(app.Command), line);

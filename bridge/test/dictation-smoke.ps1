@@ -42,6 +42,7 @@ function Expect-VoiceLine([string]$expected) {
 }
 try {
     [void]$p.Start()
+    Expect-VoiceLine "ready"
     $p.StandardInput.WriteLine("keys 6:119,mouse")
     Expect-VoiceLine "config"
     $form.Show()
@@ -59,9 +60,11 @@ try {
     foreach ($flag in 2,8,16,4) { [VoiceTest]::mouse_event($flag,0,0,0,[IntPtr]::Zero) }
     Expect-VoiceLine "stop"
     $p.StandardInput.WriteLine("end Dictation off")
+    Expect-VoiceLine "idle"
     [VoiceTest]::Shortcut()
     Expect-VoiceLine "start"
     [void]$other.Focus()
+    Expect-VoiceLine "idle"
     Expect-VoiceLine "cancel"
     Write-Host "Keyboard, Unicode typing, mouse toggle and focus cancellation passed."
 } finally {
