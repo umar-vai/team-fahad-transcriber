@@ -7,6 +7,7 @@
  *   TeamFahadBridge.exe --hidden            start in the tray only (Windows sign-in)
  *   TeamFahadBridge.exe teamcriber://join?code=ABCDE12345    open the window with a join code filled in
  */
+import { attachRefraction } from "./refraction.js";
 import { setupDictation } from "./dictation.js";
 import { ipcMain, app, BrowserWindow, Menu, Tray, dialog, nativeImage, nativeTheme, screen, shell } from "electron";
 import fs from "node:fs";
@@ -72,6 +73,7 @@ function createWindow(joinCode, hidden = false) {
     webPreferences: { preload: path.join(HERE, "preload.cjs"), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false, backgroundThrottling: false },
   });
   win.removeMenu();
+  if (windows) attachRefraction(win, new URL(pageUrl()).origin);
   // Web links open in the person's browser, never inside the app.
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//i.test(url)) shell.openExternal(url);

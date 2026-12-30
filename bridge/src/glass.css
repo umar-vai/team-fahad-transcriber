@@ -235,3 +235,36 @@ body.desktop { padding-top: 34px; overflow: hidden; }
     }
   }
 }
+
+/* Only visible during an explicitly started local display session. */
+#behindWindow, #edgeLens { display: none; }
+.g-window.g-cards .main-in .top { position: relative; top: auto; }
+.g-window.g-cards main { scroll-padding-top: 12px; }
+.bending.g-window #behindWindow, .bending.g-window #edgeLens {
+  display: block;
+  position: fixed;
+  inset: 0;
+  z-index: -2;
+  overflow: hidden;
+  pointer-events: none;
+}
+.bending.g-window #edgeLens {
+  z-index: -1;
+  border-radius: 18px;
+  backdrop-filter: var(--lens, none);
+  background: rgb(var(--tint) / var(--coat));
+}
+#lensStop {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+  padding: 2px 12px;
+  border: 1px solid #ffd3d366;
+  border-radius: 16px;
+  margin-left: 20px;
+  background: #992435;
+  color: #fff;
+  cursor: pointer;
+}
+.lens-choice { padding-block: 10px; border-block: 1px solid var(--line); gap: 6px; }
+.lens-choice small { color: var(--text-2); font-size: 12.5px; }
+#lensMessage:empty { display: none; }

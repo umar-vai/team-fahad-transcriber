@@ -29,7 +29,9 @@ Managers make join codes on the website: **Auto, Bridge PCs, Add a computer**.
 In **Settings → Liquid Glass**, enable **Glass effect** and **Whole window** to see live windows behind Bridge.
 **Transparency** defaults to 65% and ranges from 0% (opaque) to 100% (clear background). Text, glass edges and controls stay visible.
 The mouse still interacts with Bridge. Disable **Whole window** to keep only in-app glass.
-Frost, Refraction and Tint affect the panels inside Bridge and the wallpaper cards. No desktop capture is needed.
+Frost, Refraction and Tint affect the panels inside Bridge and the wallpaper cards. Basic window transparency requires no screen capture.
+
+**Live refraction** is optional and starts only when you click its button. It reads the current display locally, clips it to the Bridge window, and bends the image at glass edges. It requests no audio, saves no frames and uploads none. Bridge uses Windows capture exclusion to avoid feedback, so it can disappear from screenshots or screen sharing. Use the red Stop button or switch apps to stop. This setting is never remembered. It requires a compatible Windows display and capture support.
 The **mic island** is not part of this: it is always plain black, like the notch of an iPhone.
 
 ## How it works

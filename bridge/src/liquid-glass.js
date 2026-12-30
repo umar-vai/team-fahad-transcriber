@@ -51,7 +51,7 @@ export function lensMap(width, height, radius) {
 // other windows. Chromium samples only pixels already behind each surface.
 function mountGlass() {
   if (!CSS.supports("backdrop-filter", 'url("#lens")')) return;
-  const selector = ".g-side .side, .g-cards :is(.main-in .card,.rank-card,.sheet,.banner,.top), .g-setup .setup-card, .glass .wrap :is(.card,.tile)";
+  const selector = ".bending #edgeLens, .g-side .side, .g-cards :is(.main-in .card,.rank-card,.sheet,.banner,.top), .g-setup .setup-card, .glass .wrap :is(.card,.tile)";
   const svg = (name, attrs) => {
     const el = document.createElementNS("http://www.w3.org/2000/svg", name);
     for (const [key, value] of Object.entries(attrs)) el.setAttribute(key, value);
@@ -65,8 +65,10 @@ function mountGlass() {
   // re-encodes a texture, even during a continuous slider drag.
   function tune({ node, scale, blur }) {
     const { frost, refraction } = document.body.dataset;
-    node.querySelector("feGaussianBlur").setAttribute("stdDeviation", blur * Number(frost ?? 28) / 28);
-    node.querySelector("feDisplacementMap").setAttribute("scale", scale * Number(refraction ?? 65) / 65);
+    const live = document.body.classList.contains("bending");
+    // Keep fine strokes readable and soften the rim shift on real desktop text.
+    node.querySelector("feGaussianBlur").setAttribute("stdDeviation", blur * Number(frost ?? 28) / 28 * (live ? .11 : 1));
+    node.querySelector("feDisplacementMap").setAttribute("scale", scale * Number(refraction ?? 65) / 65 * (live ? .48 : 1));
   }
   new MutationObserver(() => filters.forEach(tune)).observe(document.body, {
     attributes: true, attributeFilter: ["data-frost", "data-refraction"],
@@ -116,7 +118,7 @@ function mountGlass() {
       if (!width || !height || height > 1800) { release(el); continue; }
       const radius = parseFloat(getComputedStyle(el).borderTopLeftRadius);
       if (!(radius > 0)) { release(el); continue; }
-      const blur = el.matches(".sheet") ? 6 : el.matches(".top") ? 2 : 2.8;
+      const blur = el.id === "edgeLens" ? 0 : el.matches(".sheet") ? 6 : el.matches(".top") ? 2 : 2.8;
       const key = [width, height, radius, blur].join("/");
       if (key === watched.get(el)) continue;
       release(el);
@@ -133,7 +135,10 @@ function mountGlass() {
     }
   }, { rootMargin: "80px" });
   const reduced = matchMedia("(prefers-reduced-transparency: reduce), (forced-colors: active)");
+  let wasLive = false;
   function sync() {
+    const live = document.body.classList.contains("bending");
+    if (live !== wasLive) { wasLive = live; filters.forEach(tune); }
     const next = new Set(reduced.matches ? [] : document.querySelectorAll(selector));
     for (const el of watched.keys()) {
       if (next.has(el)) continue;

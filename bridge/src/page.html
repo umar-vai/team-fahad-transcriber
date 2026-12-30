@@ -250,7 +250,9 @@
 </style>
 </head>
 <body>
-<div class="caption" aria-hidden="true">TEAMCRIBER Bridge</div>
+<div id="behindWindow" aria-hidden="true"></div>
+<div id="edgeLens" aria-hidden="true"></div>
+<div class="caption">TEAMCRIBER Bridge<button id="lensStop" hidden>Screen capture on · Stop</button></div>
 <div class="glass-backdrop" aria-hidden="true">
   <svg viewBox="0 0 1440 920" preserveAspectRatio="none">
     <defs>
@@ -609,6 +611,11 @@
               <div class="row"><b>Glass appearance</b><button class="btn ghost small" id="glassReset">Reset to default</button></div>
               <label class="window-alpha" id="windowAlphaRow" hidden>Transparency<input id="windowAlpha" type="range" min="0" max="100"><output></output></label>
               <small class="muted" id="windowAlphaHint" hidden>At 100% the background is clear. Lower it for easier reading. Text and buttons stay visible.</small>
+              <div class="stack lens-choice" id="lensChoice" hidden>
+                <div class="row"><b>Live refraction</b><button class="btn ghost small" id="lensStart" aria-pressed="false">Start live refraction</button></div>
+                <small>Captures this display locally to bend the view behind Bridge. No audio, saving or uploading. Bridge may disappear from screenshots and screen shares. Stops when you switch apps.</small>
+                <small role="status" id="lensMessage"></small>
+              </div>
               <label>Frost<input type="range" data-look="frost" min="0" max="100"><output></output></label>
               <label>Refraction<input type="range" data-look="refraction" min="0" max="100"><output></output></label>
               <label>Tint<input type="range" data-look="tint" min="0" max="100"><output></output></label>
@@ -1506,7 +1513,7 @@ function renderGlass(s) {
   if (!keep("glassOn")) $("glassOn").checked = g.enabled;
   $("glassLook").hidden = $("glassPlaces").hidden = !g.enabled;
   const whole = nativeWindow && g.places.window !== false;
-  $("windowAlphaRow").hidden = $("windowAlphaHint").hidden = !whole;
+  $("windowAlphaRow").hidden = $("windowAlphaHint").hidden = $("lensChoice").hidden = !whole;
   const box = $("glassPlaces");
   if (!box.dataset.built) {
     box.innerHTML = Object.entries(s.glassPlaces || {}).map(([k, l]) => '<label class="switch"><span><b>' + esc(l) + "</b><small>" + esc(GLASS_HINTS[k] || "") + '</small></span><input type="checkbox" data-glass="' + k + '"></label>').join("");

@@ -55,6 +55,16 @@ jobs:
           if (-not (Test-Path node_modules/electron/dist/electron.exe)) { node node_modules/electron/install.js }
           node scripts/stage.mjs
           if ($LASTEXITCODE -ne 0) { throw "Staging failed" }
+      - name: Test optional local refraction over a generated Windows pattern
+        shell: pwsh
+        working-directory: bridge
+        timeout-minutes: 2
+        run: |
+          $env:RUNNER_ENVIRONMENT = "${{ runner.environment }}"
+          $process = Start-Process "node_modules/electron/dist/electron.exe" -ArgumentList "test/refraction-smoke.cjs" -WindowStyle Hidden -RedirectStandardOutput lens.log -RedirectStandardError lens-errors.log -PassThru
+          if (-not $process.WaitForExit(60000)) { throw "Refraction test timed out" }
+          Get-Content lens.log, lens-errors.log
+          if ($process.ExitCode -ne 0) { throw "Live refraction test failed" }
       - name: Add ffmpeg
         shell: pwsh
         run: |
