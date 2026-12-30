@@ -27,6 +27,8 @@ test("the local window and enabled wallpaper embed the same self-contained glass
   assert.ok(PAGE.includes(glassScript));
   assert.ok(wallpaperHtml(null, { glass: true }).includes(glassScript));
   assert.ok(!wallpaperHtml(null).includes(glassScript));
+  const tuned = wallpaperHtml(null, { glass: true, look: { frost: 14, refraction: 96 } });
+  assert.match(tuned, /data-frost="14" data-refraction="96"/);
   assert.doesNotMatch(PAGE, /saturate\(1[67]0%\)/);
   for (const [, source] of PAGE.matchAll(/<script>([\s\S]+?)<\/script>/g)) new Function(source);
 });

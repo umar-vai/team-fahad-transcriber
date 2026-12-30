@@ -2,6 +2,15 @@ import fs from "node:fs";
 
 export const glassCSS = fs.readFileSync(new URL("./glass.css", import.meta.url), "utf8");
 
+export function glassLook(raw) {
+  const percent = (v, fallback) => Number.isFinite(v) ? Math.max(0, Math.min(100, Math.round(v))) : fallback;
+  return {
+    frost: percent(raw?.frost, 28),
+    refraction: percent(raw?.refraction, 65),
+    tint: percent(raw?.tint, 40),
+  };
+}
+
 // R and G encode the signed X/Y offsets read by feDisplacementMap.
 // The rim is a rounded bevel. Refract a perpendicular viewing ray through
 // the local normal at each point, with an air-to-glass index ratio of 1:1.5.
@@ -52,6 +61,16 @@ function mountGlass() {
   const filters = new Map();
   const watched = new Map();
   let id = 0;
+  // Each filter keeps its original scale. Adjusting the look never
+  // re-encodes a texture, even during a continuous slider drag.
+  function tune({ node, scale, blur }) {
+    const { frost, refraction } = document.body.dataset;
+    node.querySelector("feGaussianBlur").setAttribute("stdDeviation", blur * Number(frost ?? 28) / 28);
+    node.querySelector("feDisplacementMap").setAttribute("scale", scale * Number(refraction ?? 65) / 65);
+  }
+  new MutationObserver(() => filters.forEach(tune)).observe(document.body, {
+    attributes: true, attributeFilter: ["data-frost", "data-refraction"],
+  });
   function acquire(key, width, height, radius, blur) {
     let filter = filters.get(key);
     if (!filter) {
@@ -72,7 +91,8 @@ function mountGlass() {
         svg("feDisplacementMap", { in: "scene", in2: "normals", scale, xChannelSelector: "R", yChannelSelector: "G" }),
       );
       defs.append(node);
-      filter = { node, refs: 0 };
+      filter = { node, refs: 0, scale, blur };
+      tune(filter);
       filters.set(key, filter);
     }
     filter.refs++;

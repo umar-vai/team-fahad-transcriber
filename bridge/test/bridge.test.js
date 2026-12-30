@@ -447,6 +447,10 @@ test("the window joins a team with a join code, asks before taking a used name, 
     assert.equal(after.glass.places.side, false);
     assert.equal(after.glass.places.window, true);
     assert.equal(glassSeen.length, 2);
+    const adjusted = await (await post("/api/glass", { look: { refraction: 80, frost: 10, tint: 123 } })).json();
+    assert.deepEqual(adjusted.glass.look, { refraction: 80, frost: 10, tint: 100 });
+    assert.equal(adjusted.glass.places.side, false);
+    assert.deepEqual(new Store(path.join(dir, "data")).config.glass.look, adjusted.glass.look);
     status = await (await fetch(`http://127.0.0.1:${port}/api/status`)).json();
     assert.equal(status.glass.places.side, false);
     assert.equal(new Store(path.join(dir, "data")).config.glass.enabled, true);

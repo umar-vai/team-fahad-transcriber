@@ -604,6 +604,13 @@
           <div class="card-head"><h2>Liquid Glass</h2></div>
           <div class="card-body stack">
             <label class="switch"><span><b>Glass effect</b><small>Light bends around the edges of translucent panels.</small></span><input type="checkbox" id="glassOn"></label>
+            <div class="stack glass-look" id="glassLook" hidden>
+              <div class="row"><b>Glass appearance</b><button class="btn ghost small" id="glassReset">Reset to default</button></div>
+              <label>Frost<input type="range" data-look="frost" min="0" max="100"><output></output></label>
+              <label>Refraction<input type="range" data-look="refraction" min="0" max="100"><output></output></label>
+              <label>Tint<input type="range" data-look="tint" min="0" max="100"><output></output></label>
+              <small class="muted">Reduce frost for a clearer view. Increase refraction to bend the edges or tint for easier reading.</small>
+            </div>
             <div class="stack glass-places" id="glassPlaces" hidden></div>
             <div class="err" id="glassErr"></div>
           </div>
@@ -781,6 +788,7 @@ $("setupFolderBtn").onclick = () => act($("setupFolderBtn"), "setupFolderErr", a
 // ---------- Navigation ----------
 function go(v) {
   view = v;
+  $("nav").style.setProperty("--selection", [...$("nav").children].findIndex(button => button.dataset.view === v));
   document.querySelectorAll("#nav button").forEach((b) => b.setAttribute("aria-current", String(b.dataset.view === v)));
   document.querySelectorAll("[data-view-panel]").forEach((p) => (p.hidden = p.dataset.viewPanel !== v));
   if (v === "wallpaper") loadPreview();
@@ -1434,11 +1442,41 @@ $("resetBtn").onclick = () => act($("resetBtn"), "prefsErr", async () => {
 // ---------- Glass effect ----------
 /** The desktop app adds ?acrylic=1 when Windows can show the desktop through the window (Windows 11). */
 const ACRYLIC = new URLSearchParams(location.search).get("acrylic") === "1";
+const glassDefaults = { frost: 28, refraction: 65, tint: 40 };
+const lookInputs = [...$("glassLook").querySelectorAll("input")];
+let changingLook = false;
+function displayLook(look = glassDefaults) {
+  const body = document.body;
+  for (const key of ["frost", "refraction"]) {
+    if (body.dataset[key] !== String(look[key])) body.dataset[key] = look[key];
+  }
+  body.style.setProperty("--wash", (look.tint - 40) / 130);
+  for (const input of lookInputs) {
+    input.value = look[input.dataset.look];
+    input.nextElementSibling.value = input.value + "%";
+  }
+}
+const currentLook = () => Object.fromEntries(lookInputs.map(i => [i.dataset.look, Number(i.value)]));
+for (const input of lookInputs) {
+  input.oninput = () => {
+    changingLook = true;
+    displayLook(currentLook());
+  };
+  input.onchange = () => {
+    changingLook = false;
+    glassUpdate({ look: currentLook() });
+  };
+}
+$("glassReset").onclick = () => {
+  displayLook();
+  glassUpdate({ look: glassDefaults });
+};
 function applyGlassClasses(g) {
   const on = Boolean(g && g.enabled);
   const p = (g && g.places) || {};
   const b = document.body.classList;
   b.toggle("glass-any", on);
+  if (on && !changingLook) displayLook(g.look);
   for (const [cls, key] of [["g-window", "window"], ["g-side", "side"], ["g-cards", "cards"], ["g-setup", "setup"]]) b.toggle(cls, on && p[key] !== false && (key !== "window" || ACRYLIC));
 }
 const GLASS_HINTS = { window: ACRYLIC ? "The desktop shows through the window, blurred" : "Needs Windows 11; here a soft colored background is used instead", side: "The navigation on the left", cards: "Numbers, lists and settings", setup: "The screen for joining a team or signing in", wallpaper: "The cards on your desktop wallpaper (drawn again when changed)" };
@@ -1446,7 +1484,7 @@ function renderGlass(s) {
   const g = s.glass;
   if (!g) return;
   if (!keep("glassOn")) $("glassOn").checked = g.enabled;
-  $("glassPlaces").hidden = !g.enabled;
+  $("glassLook").hidden = $("glassPlaces").hidden = !g.enabled;
   const box = $("glassPlaces");
   if (!box.dataset.built) {
     box.innerHTML = Object.entries(s.glassPlaces || {}).map(([k, l]) => '<label class="switch"><span><b>' + esc(l) + "</b><small>" + esc(GLASS_HINTS[k] || "") + '</small></span><input type="checkbox" data-glass="' + k + '"></label>').join("");

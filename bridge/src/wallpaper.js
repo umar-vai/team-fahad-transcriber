@@ -7,7 +7,7 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { glassScript, glassCSS } from "./liquid-glass.js";
+import { glassScript, glassCSS, glassLook } from "./liquid-glass.js";
 import { log } from "./log.js";
 
 export const THEMES = {
@@ -69,7 +69,8 @@ function ring(label, value, color) {
 }
 
 /** The wallpaper page. Sized for the whole screen; the desktop icons' side (left) stays empty. */
-export function wallpaperHtml(data, { theme = "aurora", name = "", now = new Date(), times = 3, glass = false } = {}) {
+export function wallpaperHtml(data, { theme = "aurora", name = "", now = new Date(), times = 3, glass = false, look } = {}) {
+  const { frost, refraction, tint } = glassLook(look);
   const periods = data?.periods || [];
   const by = Object.fromEntries(periods.map((p) => [p.key, p]));
   const week = by["7d"] || null;
@@ -139,7 +140,7 @@ export function wallpaperHtml(data, { theme = "aurora", name = "", now = new Dat
   .orbs i:nth-child(2) { top:36%; right:-17%; background:linear-gradient(180deg,var(--glow2), transparent 68%); }
   .orbs i:nth-child(3) { top:58%; right:3%; background:linear-gradient(180deg,var(--glow3),transparent 55%); }
   ${glass ? glassCSS : ""}
-</style></head><body class="${esc(THEMES[theme] ? theme : "aurora")}${glass ? " glass" : ""}">${glass ? '<div class="orbs"><i></i><i></i><i></i></div>' : ""}<div class="wrap">
+</style></head><body class="${esc(THEMES[theme] ? theme : "aurora")}${glass ? " glass" : ""}"${glass ? ` data-frost="${frost}" data-refraction="${refraction}" style="--wash:${(tint - 40) / 130}"` : ""}>${glass ? '<div class="orbs"><i></i><i></i><i></i></div>' : ""}<div class="wrap">
   <div class="brand"><i></i>TEAMCRIBER${data?.team ? ` · ${esc(data.team)}` : ""}</div>
   <div class="card">
     <div class="hero">
@@ -235,7 +236,7 @@ export class Wallpaper {
   html(options = {}) {
     const c = this.config;
     const glass = options.glass !== undefined ? options.glass : glassOn(this.store.config.glass, "wallpaper");
-    return wallpaperHtml(this.stats.data, { theme: options.theme || c.theme, times: c.timesPerDay, name: this.store.config.deviceName, glass });
+    return wallpaperHtml(this.stats.data, { theme: options.theme || c.theme, times: c.timesPerDay, name: this.store.config.deviceName, glass, look: this.store.config.glass?.look });
   }
 
   start() {

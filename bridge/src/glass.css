@@ -31,7 +31,7 @@
     border: 1px solid var(--rim);
     background:
       linear-gradient(142deg, rgb(255 255 255 / .105), transparent 39%, rgb(255 255 255 / .035) 86%),
-      rgb(var(--tint) / var(--density));
+      rgb(var(--tint) / clamp(.10, calc(var(--density) + var(--wash, 0)), .98));
     backdrop-filter: var(--lens, blur(9px));
     box-shadow:
       inset 0 1px 1px rgb(255 255 255 / var(--sheen)),
@@ -95,11 +95,30 @@
   .glass-backdrop svg { width: 100%; height: 100%; }
   .glass-any main { scrollbar-width: thin; scrollbar-color: rgb(110 130 152 / .47) transparent; }
   .g-side .side { margin: 14px 0 14px 12px; border-radius: 26px; padding: 18px 10px 10px; }
-  .g-side .nav { gap: 5px; }
+  .g-side .nav { gap: 5px; position: relative; }
+  .g-side .nav::before {
+    content: "";
+    position: absolute;
+    inset: 0 0 auto;
+    height: 40px;
+    border-radius: 22px;
+    pointer-events: none;
+    background: linear-gradient(160deg,#ffffff21,transparent), var(--pressed);
+    box-shadow: inset 0 1px 1px var(--rim), inset 0 -2px 3px rgb(var(--shade) / .1), 0 3px 9px rgb(var(--shade) / .12);
+    transform: translateY(calc(var(--selection, 0) * 45px));
+    transition: transform .36s cubic-bezier(.26,.92,.28,1.1);
+  }
+  .g-side .nav button[aria-current=true] { background: transparent; color: var(--accent-text); }
+  .g-side .nav button { position: relative; }
+  .glass-look { padding: 12px 14px; border-radius: 16px; background: var(--control); gap: 10px; }
+  .glass-look label { display: grid; grid-template-columns: 100px minmax(80px,1fr) 48px; gap: 12px; align-items: center; font-weight: 600; }
+  .glass-look input { width: 100%; margin: 0; accent-color: var(--accent); cursor: pointer; }
+  .glass-look output { font-variant-numeric: tabular-nums; text-align: right; color: var(--text-2); }
+  .glass-look .row { justify-content: space-between; }
   .g-side .nav button { border-radius: 22px; }
   .g-side .side-foot { border-radius: 17px; background: var(--control); }
   .g-side .nav button:hover { background: var(--control); }
-  .g-side .nav button[aria-current=true], .g-cards .seg button[aria-selected=true] {
+  .g-cards .seg button[aria-selected=true] {
     background: var(--pressed);
     box-shadow: inset 0 1px 1px var(--rim), 0 2px 6px rgb(var(--shade) / .1);
   }
@@ -141,7 +160,7 @@
   .g-cards .switch input:active::after { transform: scale(1.16,1.04); }
   .g-cards .switch input:checked:active::after { transform: translateX(18px) scale(1.16,1.04); }
   @media (prefers-reduced-motion: reduce) {
-    .g-cards .switch input::after { transition: none; }
+    .g-cards .switch input::after, .g-side .nav::before { transition: none; }
   }
   @media (max-width: 860px) {
     .g-side .side { margin-left: 8px; padding-inline: 6px; }
@@ -152,6 +171,7 @@
     .glass-backdrop svg { display: none; }
     .glass-any :is(.main-in .card,.side,.sheet,.banner,.top,.rank-card), .glass .wrap :is(.card,.tile) {
       --density: 1;
+      --wash: 0;
       backdrop-filter: none;
     }
   }
