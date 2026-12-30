@@ -18,7 +18,7 @@ app.whenReady().then(async () => {
   const { attachRefraction } = await import("../electron/refraction.js");
   const store = new Store(dir);
   store.saveConfig({ token: "demo", folder: dir, glass: { enabled: true, transparency: 100, look: { frost: 0, refraction: 0 } } });
-  const port = 49783;
+  const port = 47821;
   await startUi({ status: {}, connectionState: () => ({ state: "connected" }) }, store, { port });
   const origin = "http://127.0.0.1:" + port;
   const backdrop = new BrowserWindow({ ...screen.getPrimaryDisplay().bounds, frame: false, backgroundColor: "#203040" });
@@ -31,6 +31,7 @@ app.whenReady().then(async () => {
   attachRefraction(win, origin);
   ipcMain.handle("voice:settings", () => ({ keys: [], failed: [] }));
   const wc = win.webContents;
+  wc.on("console-message", e => { if (e.level === "error") console.log(e.message); });
   const run = s => wc.executeJavaScript(s);
   await wc.loadURL(origin + "/");
   win.show();
@@ -41,6 +42,7 @@ app.whenReady().then(async () => {
   await run('go("settings"); $("lensStart").scrollIntoView({block:"center"})');
   await pause(450);
   const point = await run('(()=>{ const b=$("lensStart").getBoundingClientRect();return { x:Math.round(b.x+b.width/2), y:Math.round(b.y+b.height/2) }})()');
+  console.log("Lens button:",point, await run("document.elementFromPoint("+point.x+","+point.y+").id"));
   wc.sendInputEvent({ type: "mouseDown", ...point, button: "left", clickCount: 1 });
   wc.sendInputEvent({ type: "mouseUp", ...point, button: "left", clickCount: 1 });
   for (let i = 0; i < 50; i++) {

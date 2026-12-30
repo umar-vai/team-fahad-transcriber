@@ -79,7 +79,8 @@ if (process.isMainFrame && process.platform === "win32") {
         start.textContent = "Stop live refraction";
         start.setAttribute("aria-pressed", "true");
         message.textContent = "Local screen capture on. Switching apps stops it.";
-      } catch {
+      } catch (err) {
+        console.error("Live refraction could not start", err.name);
         if (session === attempt) stop("Screen capture unavailable. Using clear glass.");
       }
     };
